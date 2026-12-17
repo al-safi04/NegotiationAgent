@@ -863,16 +863,20 @@ def plot_sensitivity_analysis(seller_template, buyer_template, save_path="sensit
         final_prices.append(result["price"] if result["success"] else None)
         rounds_taken.append(result["rounds"])
 
-    fig, ax1 = plt.subplots(figsize=(7.5, 4.5))
-    ax1.plot(weights, final_prices, marker="o", color="#1b2a4a", linewidth=2, label="Final price")
-    ax1.set_xlabel("Seller's importance weight on PRICE (w_price)")
-    ax1.set_ylabel("Final agreed price ($)", color="#1b2a4a")
-    ax1.tick_params(axis="y", labelcolor="#1b2a4a")
+    from matplotlib.ticker import MaxNLocator
 
-    ax2 = ax1.twinx()
-    ax2.plot(weights, rounds_taken, marker="s", color="#a9762f", linewidth=2, linestyle="--", label="Rounds taken")
-    ax2.set_ylabel("Rounds taken", color="#a9762f")
-    ax2.tick_params(axis="y", labelcolor="#a9762f")
+    fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(7.5, 5.5), sharex=True,
+                                   gridspec_kw={"height_ratios": [2, 1]})
+    ax1.plot(weights, final_prices, marker="o", color="#1b2a4a", linewidth=2)
+    ax1.set_ylabel("Final agreed price ($)")
+    ax1.grid(alpha=0.3)
+
+    ax2.plot(weights, rounds_taken, marker="s", color="#a9762f", linewidth=2)
+    ax2.set_ylabel("Rounds taken")
+    ax2.set_xlabel("Seller's importance weight on PRICE (w_price)")
+    ax2.yaxis.set_major_locator(MaxNLocator(integer=True))
+    ax2.set_ylim(min(rounds_taken) - 1, max(rounds_taken) + 1)
+    ax2.grid(alpha=0.3)
 
     fig.suptitle("Sensitivity Analysis: Effect of Seller's Price-Weight on the Outcome")
     fig.tight_layout()
@@ -1094,7 +1098,7 @@ if __name__ == "__main__":
     if RICH_AVAILABLE:
         console.print(Panel(
             "[bold gold3]Intelligent Negotiation Agent[/bold gold3]\n"
-            "[dim]AI Course Project[/dim]",
+            "[dim]Two agents negotiating price and warranty[/dim]",
             box=rich_box.DOUBLE, border_style="gold3", width=68))
         mode = Prompt.ask(
             "[bold]i[/bold] = interactive mode (type your own numbers)   "
