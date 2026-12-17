@@ -709,54 +709,68 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
 """
 NEW COMPONENT: the agent plays MANY negotiation sessions in a row
 (against a slightly different opponent each time) and ADJUSTS its own
-strategy between sessions based on how recent sessions went.
+strategy between sessions based on how the last session went.
 
-LEARNING RULE (simple and explainable):
-    - If recent sessions failed often (no deal reached in time) ->
-      become MORE flexible on price (raise the fraction it is willing
-      to concede) so future deals are easier to reach.
-    - If recent sessions succeeded but with LOW utility (bad deals) ->
-      become slightly TOUGHER on price (protect value better).
+The seller has a fixed TRUE COST of 200 (what the item really costs it)
+and always opens at 380. What it LEARNS is its reservation price -- the
+lowest price it will accept (the min_price it negotiates with). It
+starts at 254.
+
+LEARNING RULE (simple and explainable), applied after every session:
+    - Deal reached -> raise the reservation by 4 (ask for more next time).
+    - No deal      -> lower the reservation by 15 (be more flexible).
+    The reservation always stays between 200 (true cost) and 370.
+
+PROFIT of a session = (price - 200) / (380 - 200), or 0 with no deal.
+It is measured against the fixed true cost, not the changing
+reservation, so sessions (and learning vs. no learning) are comparable.
 """
 
-def negotiate_v5_learning(num_sessions=10, verbose=True):
-    seller_flex = 0.6   # starting "how much of the gap the seller is willing to cross"
+V5_TRUE_COST = 200
+V5_OPENING_PRICE = 380
+V5_START_RESERVATION = 254
+V5_MIN_RESERVATION, V5_MAX_RESERVATION = 200, 370
+V5_STEP_UP, V5_STEP_DOWN = 4, 15
+
+
+def v5_profit(price):
+    """Normalized profit against the seller's fixed true cost (0 = no deal)."""
+    if price is None:
+        return 0.0
+    return (price - V5_TRUE_COST) / (V5_OPENING_PRICE - V5_TRUE_COST)
+
+
+def negotiate_v5_learning(num_sessions=10, seed=7, learn=True, verbose=True):
+    """Play `num_sessions` v4 negotiations against random buyers drawn from
+    random.Random(seed). With learn=False the reservation stays at 254
+    (the no-learning baseline); the opponents are identical either way."""
+    rng = random.Random(seed)
+    reservation = V5_START_RESERVATION
     results = []
 
     for session in range(1, num_sessions + 1):
-        buyer_max = random.randint(300, 340)
-        seller = Seller(min_price=200, opening_price=380,
-                         max_warranty=random.randint(9, 14), opening_warranty=0,
-                         w_price=0.7, w_warranty=0.3)
+        buyer_max = rng.randint(300, 340)
+        seller = Seller(min_price=reservation, opening_price=V5_OPENING_PRICE,
+                        max_warranty=rng.randint(9, 14), opening_warranty=0,
+                        w_price=0.7, w_warranty=0.3)
         buyer = Buyer(max_price=buyer_max, opening_price=220,
-                       min_warranty=random.randint(3, 8), opening_warranty=18,
-                       w_price=0.5, w_warranty=0.5)
+                      min_warranty=rng.randint(3, 8), opening_warranty=18,
+                      w_price=0.5, w_warranty=0.5)
 
-        # seller_flex controls how low the seller is willing to drop min_price this session
-        floor = max(150, buyer_max - 60)
-        seller.min_price = round(380 - seller_flex * (380 - floor))
+        deal = negotiate_v4(seller, buyer, max_rounds=15, verbose=False)
+        profit = v5_profit(deal["price"] if deal["success"] else None)
+        results.append({"session": session, "success": deal["success"], "rounds": deal["rounds"],
+                        "price": deal["price"], "warranty": deal["warranty"],
+                        "reservation": reservation, "profit": profit})
 
-        result = negotiate_v4(seller, buyer, max_rounds=15, verbose=False)
-        results.append(result)
-
-        util = result.get("seller_utility")
-        util_txt = f"{util:.2f}" if util is not None else "N/A"
         if verbose:
-            status = "SUCCESS" if result["success"] else "FAILED "
-            print(f"[v5] Session {session:2d}: {status} | rounds={result['rounds']:2d} "
-                  f"| seller_utility={util_txt} | seller_flex={seller_flex:.2f}")
+            status = "SUCCESS" if deal["success"] else "FAILED "
+            print(f"[v5] Session {session:2d}: {status} | rounds={deal['rounds']:2d} "
+                  f"| reservation={reservation} | profit={profit:.2f}")
 
-        recent = results[-3:]
-        fail_rate = sum(1 for r in recent if not r["success"]) / len(recent)
-        utilities = [r["seller_utility"] for r in recent if r.get("seller_utility") is not None]
-        avg_utility = statistics.mean(utilities) if utilities else 0.5
-
-        if fail_rate > 0.3:
-            seller_flex = min(0.95, seller_flex + 0.08)
-        elif avg_utility < 0.45:
-            seller_flex = min(0.95, seller_flex + 0.04)
-        elif avg_utility > 0.7:
-            seller_flex = max(0.3, seller_flex - 0.05)
+        if learn:
+            step = V5_STEP_UP if deal["success"] else -V5_STEP_DOWN
+            reservation = min(V5_MAX_RESERVATION, max(V5_MIN_RESERVATION, reservation + step))
 
     return results
 
@@ -793,22 +807,27 @@ def plot_learning_progress(results, save_path="learning_progress.png"):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    sessions = list(range(1, len(results) + 1))
-    utilities = [r["seller_utility"] if r["seller_utility"] is not None else 0 for r in results]
-    success = [1 if r["success"] else 0 for r in results]
+    sessions = [r["session"] for r in results]
+    profits = [r["profit"] for r in results]
+    reservations = [r["reservation"] for r in results]
 
     fig, ax1 = plt.subplots(figsize=(7, 4.5))
-    ax1.bar(sessions, utilities, color="#1b2a4a", alpha=0.7, label="Seller utility")
+    ax1.bar(sessions, profits, color="#1b2a4a", alpha=0.7, label="Profit (0 = no deal)")
     ax1.set_xlabel("Session")
-    ax1.set_ylabel("Seller utility (0-1)")
+    ax1.set_ylabel("Profit vs. true cost (0-1)")
     ax1.set_ylim(0, 1)
 
     ax2 = ax1.twinx()
-    ax2.plot(sessions, success, color="#a9762f", marker="o", linewidth=2, label="Success (1) / Fail (0)")
-    ax2.set_ylabel("Success")
-    ax2.set_ylim(-0.1, 1.1)
+    ax2.plot(sessions, reservations, color="#a9762f", marker="o", linewidth=2,
+             label="Reservation price")
+    ax2.set_ylabel("Reservation price ($)")
+    ax2.set_ylim(V5_MIN_RESERVATION - 10, V5_MAX_RESERVATION + 10)
 
-    fig.suptitle("v5 Learning Negotiator: Utility & Success Across Sessions")
+    handles1, labels1 = ax1.get_legend_handles_labels()
+    handles2, labels2 = ax2.get_legend_handles_labels()
+    ax1.legend(handles1 + handles2, labels1 + labels2, loc="upper left", fontsize=8)
+
+    fig.suptitle("v5 Learning Negotiator: Profit & Reservation Price Across Sessions")
     fig.tight_layout()
     plt.savefig(save_path, dpi=150)
     plt.close()
@@ -950,10 +969,10 @@ def export_v5_results_csv(results, save_path="learning_sessions.csv"):
     import csv
     with open(save_path, "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["session", "success", "rounds", "price", "warranty", "seller_utility"])
-        for i, r in enumerate(results, start=1):
-            writer.writerow([i, r["success"], r["rounds"], r.get("price"),
-                              r.get("warranty"), r.get("seller_utility")])
+        fields = ["session", "success", "rounds", "price", "warranty", "reservation", "profit"]
+        writer.writerow(fields)
+        for r in results:
+            writer.writerow([r[field] for field in fields])
     print(f"Saved: {save_path}")
 
 
@@ -1126,9 +1145,14 @@ if __name__ == "__main__":
     plot_price_convergence(result4["history"])
 
     print("\n" + "=" * 72)
-    print(" DEMO 5: v5 Learning Negotiator (10 sessions, strategy adapts)")
+    print(" DEMO 5: v5 Learning Negotiator (30 sessions, strategy adapts)")
     print("=" * 72)
-    results5 = negotiate_v5_learning(num_sessions=10)
+    results5 = negotiate_v5_learning(num_sessions=30)
+    baseline5 = negotiate_v5_learning(num_sessions=30, learn=False, verbose=False)
+    avg_learn = statistics.mean(r["profit"] for r in results5)
+    avg_base = statistics.mean(r["profit"] for r in baseline5)
+    print(f"Average profit over 30 sessions: with learning {avg_learn:.2f} "
+          f"vs. without learning {avg_base:.2f} (same opponents, seed 7)")
     plot_learning_progress(results5)
     export_v5_results_csv(results5)
 

@@ -8,7 +8,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from negotiation_agent import (  # noqa: E402
     Buyer, OpponentModel, Seller, negotiate_v1, negotiate_v2, negotiate_v3, negotiate_v4,
-    ucs_plan_concession, zopa_check,
+    negotiate_v5_learning, ucs_plan_concession, zopa_check,
 )
 
 
@@ -170,3 +170,22 @@ def test_v4_no_deal_has_no_utilities():
     result = negotiate_v4(make_seller(min_price=400, opening_price=500), make_buyer(), verbose=False)
     assert result["seller_utility"] is None
     assert result["buyer_utility"] is None
+
+
+# ---- v5 learning -----------------------------------------------------------
+
+def average_profit(learn):
+    profits = [r["profit"]
+               for seed in range(20)
+               for r in negotiate_v5_learning(num_sessions=30, seed=seed, learn=learn, verbose=False)]
+    return sum(profits) / len(profits)
+
+
+def test_v5_reservation_stays_in_range():
+    for seed in range(20):
+        for r in negotiate_v5_learning(num_sessions=30, seed=seed, verbose=False):
+            assert 200 <= r["reservation"] <= 370
+
+
+def test_v5_learning_beats_no_learning():
+    assert average_profit(learn=True) > average_profit(learn=False)
