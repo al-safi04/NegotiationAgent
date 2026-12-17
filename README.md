@@ -1,5 +1,7 @@
 # Negotiation Agent
 
+[![CI](https://github.com/al-safi04/NegotiationAgent/actions/workflows/ci.yml/badge.svg)](https://github.com/al-safi04/NegotiationAgent/actions/workflows/ci.yml)
+
 A Python simulation in which a seller agent and a buyer agent negotiate a deal over price and warranty, built in five versions that follow the classic AI agent types.
 
 > وكيل تفاوض ذكي: بائع ومشترٍ يتفاوضان على السعر ومدة الضمان.
@@ -96,6 +98,8 @@ NegotiationAgent/
 ├── docs/
 │   ├── Negotiation_Agent_Report.pdf
 │   └── images/                 # charts used in this README
+├── .github/workflows/ci.yml    # lint and tests on Python 3.10, 3.12, 3.14
+├── LICENSE
 ├── requirements.txt
 └── requirements-dev.txt
 ```
@@ -123,4 +127,4 @@ Originally built for an Artificial Intelligence course at Al al-Bayt University.
 
 ## License
 
-MIT (the LICENSE file is added in the next batch).
+Released under the MIT License. See the [LICENSE](LICENSE) file.
