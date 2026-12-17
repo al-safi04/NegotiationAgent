@@ -32,7 +32,6 @@ import heapq
 import random
 import statistics
 
-random.seed(7)  # reproducible results for the demo / report
 
 # ---- Pretty output (rich) --------------------------------------------------
 # `rich` turns the plain terminal into colored tables/panels. If it isn't
@@ -1076,6 +1075,7 @@ def run_interactive():
 # ============================================================================
 
 if __name__ == "__main__":
+    random.seed(7)  # reproducible results for the demo / report
     if RICH_AVAILABLE:
         console.print(Panel(
             "[bold gold3]Intelligent Negotiation Agent[/bold gold3]\n"

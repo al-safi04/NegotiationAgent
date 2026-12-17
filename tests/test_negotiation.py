@@ -1,0 +1,139 @@
+import os
+import random
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from negotiation_agent import (  # noqa: E402
+    Buyer, Seller, negotiate_v1, negotiate_v2, negotiate_v3, negotiate_v4,
+    ucs_plan_concession, zopa_check,
+)
+
+
+def make_seller(**kw):
+    args = dict(min_price=200, opening_price=400, max_warranty=6, opening_warranty=0)
+    args.update(kw)
+    return Seller(**args)
+
+
+def make_buyer(**kw):
+    args = dict(max_price=350, opening_price=150, min_warranty=3, opening_warranty=18)
+    args.update(kw)
+    return Buyer(**args)
+
+
+# ---- ZOPA ------------------------------------------------------------------
+
+def test_zopa_overlap():
+    assert zopa_check(make_seller(), make_buyer()) is True
+
+
+def test_zopa_no_price_overlap():
+    assert zopa_check(make_seller(min_price=400, opening_price=500), make_buyer()) is False
+
+
+def test_zopa_no_warranty_overlap():
+    assert zopa_check(make_seller(max_warranty=2), make_buyer()) is False
+
+
+# ---- Utility ---------------------------------------------------------------
+
+def test_seller_utility_range_and_clipping():
+    s = make_seller()
+    assert s.utility(400, 0) == pytest.approx(1.0)   # dream deal
+    assert s.utility(200, 6) == pytest.approx(0.0)   # worst acceptable deal
+    assert s.utility(1000, -5) == pytest.approx(1.0)
+    assert s.utility(0, 50) == pytest.approx(0.0)
+
+
+def test_buyer_utility_range_and_clipping():
+    b = make_buyer()
+    assert b.utility(150, 18) == pytest.approx(1.0)
+    assert b.utility(350, 3) == pytest.approx(0.0)
+    assert b.utility(0, 100) == pytest.approx(1.0)
+    assert b.utility(1000, 0) == pytest.approx(0.0)
+
+
+# ---- UCS planner -----------------------------------------------------------
+
+@pytest.mark.parametrize("start, target", [
+    ((400, 0), (310, 5)),    # seller conceding: price down, warranty up
+    ((150, 18), (240, 7)),   # buyer conceding: price up, warranty down
+    ((300, 4), (213, 1)),
+])
+def test_ucs_reaches_target_without_overshooting(start, target):
+    plan = ucs_plan_concession(*start, *target)
+    assert abs(plan["price"] - target[0]) <= 3
+    assert abs(plan["warranty"] - target[1]) <= 1
+    # never moves past the target
+    assert min(start[0], target[0]) <= plan["price"] <= max(start[0], target[0])
+    assert min(start[1], target[1]) <= plan["warranty"] <= max(start[1], target[1])
+
+
+def test_ucs_start_equals_target():
+    plan = ucs_plan_concession(300, 5, 300, 5)
+    assert plan["path"] == []
+    assert (plan["price"], plan["warranty"]) == (300, 5)
+
+
+# ---- No ZOPA -> immediate failure -----------------------------------------
+
+@pytest.mark.parametrize("negotiate", [negotiate_v1, negotiate_v2, negotiate_v3, negotiate_v4])
+def test_no_zopa_fails_immediately(negotiate):
+    result = negotiate(make_seller(min_price=400, opening_price=500), make_buyer(), verbose=False)
+    assert result["success"] is False
+    assert result["rounds"] == 0
+
+
+# ---- Hard limits -----------------------------------------------------------
+
+def random_scenario(rng):
+    """A random seller/buyer pair that always has a ZOPA."""
+    min_price = rng.randint(100, 400)
+    max_price = rng.randint(min_price, min_price + 200)
+    min_warranty = rng.randint(0, 10)
+    max_warranty = rng.randint(min_warranty, min_warranty + 10)
+    w_s, w_b = rng.random(), rng.random()
+    seller = Seller(min_price=min_price, opening_price=max_price + rng.randint(0, 200),
+                    max_warranty=max_warranty, opening_warranty=rng.randint(0, min_warranty),
+                    w_price=w_s, w_warranty=1 - w_s)
+    buyer = Buyer(max_price=max_price, opening_price=rng.randint(max(0, min_price - 200), min_price),
+                  min_warranty=min_warranty, opening_warranty=max_warranty + rng.randint(0, 10),
+                  w_price=w_b, w_warranty=1 - w_b)
+    return seller, buyer
+
+
+@pytest.mark.parametrize("negotiate", [negotiate_v3, negotiate_v4])
+def test_two_issue_versions_always_respect_both_limits(negotiate):
+    rng = random.Random(12345)
+    for _ in range(500):
+        seller, buyer = random_scenario(rng)
+        result = negotiate(seller, buyer, verbose=False)
+        assert result["success"], (seller.__dict__, buyer.__dict__)
+        assert seller.min_price <= result["price"] <= buyer.max_price
+        assert buyer.min_warranty <= result["warranty"] <= seller.max_warranty
+
+
+@pytest.mark.parametrize("negotiate", [negotiate_v1, negotiate_v2])
+def test_price_only_versions_respect_price_limits(negotiate):
+    seller = make_seller(min_price=200, opening_price=400, max_warranty=6, opening_warranty=0)
+    buyer = make_buyer(max_price=350, opening_price=150, min_warranty=0, opening_warranty=12)
+    result = negotiate(seller, buyer, verbose=False)
+    assert result["success"]
+    assert seller.min_price <= result["price"] <= buyer.max_price
+
+
+# ---- Regression: demo deal -------------------------------------------------
+
+def test_v4_demo_deal_unchanged():
+    seller4 = Seller(min_price=200, opening_price=400, max_warranty=6, opening_warranty=0,
+                     w_price=0.8, w_warranty=0.2)
+    buyer4 = Buyer(max_price=350, opening_price=150, min_warranty=3, opening_warranty=18,
+                   w_price=0.4, w_warranty=0.6)
+    result = negotiate_v4(seller4, buyer4, verbose=False)
+    assert result["success"] is True
+    assert result["rounds"] == 14
+    assert result["price"] == 312
+    assert result["warranty"] == 4
