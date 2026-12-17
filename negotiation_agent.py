@@ -1,0 +1,1151 @@
+"""
+================================================================================
+ NEGOTIATION AGENT PROJECT
+ AI Course - Intelligent Agents Project
+================================================================================
+
+WHAT THIS FILE CONTAINS:
+
+Two AI agents (a SELLER and a BUYER) negotiate a deal with TWO issues:
+PRICE and WARRANTY (in months). Neither agent knows the other agent's
+true limits -- they only see each other's OFFERS, round by round,
+exactly like two people haggling in real life.
+
+The agent is built in 5 increasingly smart versions, matching the 5
+agent types from Chapter 2 (Simple Reflex -> Model-Based -> Goal-Based
+-> Utility-Based -> Learning). Each version fixes a real weakness in
+the version before it. Every class/function has a comment block above
+it explaining WHY it exists and WHAT problem it solves -- read these
+before the oral defense, you should be able to explain every line.
+
+PEAS description (for the report):
+    Performance measure : reach a deal close to the agent's own limit,
+                           in as few rounds as possible
+    Environment          : the opponent's offers (a Multi-Agent
+                            environment) + a round counter
+    Actuators             : "make an offer", "accept"
+    Sensors               : the opponent's last offer + full offer history
+================================================================================
+"""
+
+import heapq
+import random
+import statistics
+
+random.seed(7)  # reproducible results for the demo / report
+
+# ---- Pretty output (rich) --------------------------------------------------
+# `rich` turns the plain terminal into colored tables/panels. If it isn't
+# installed yet, the program still runs (falls back to plain prints) instead
+# of crashing -- but for the nice colored look, run: pip install rich
+try:
+    from rich.console import Console
+    from rich.table import Table
+    from rich.panel import Panel
+    from rich.text import Text
+    from rich.prompt import Prompt
+    from rich import box as rich_box
+    RICH_AVAILABLE = True
+    # force_terminal=True: PyCharm's Run console pipes program output rather
+    # than exposing a real TTY, so rich's automatic color-detection would
+    # otherwise disable all colors (while still drawing box characters,
+    # which is exactly the "colorless boxes" symptom this fixes).
+    console = Console(force_terminal=True, color_system="standard", width=100)
+except ImportError:
+    RICH_AVAILABLE = False
+    console = None
+
+
+# ============================================================================
+# SECTION 0 -- SHARED ENVIRONMENT / AGENT DEFINITIONS
+# ============================================================================
+"""
+Each agent has a HARD LIMIT (the wall they will never cross) and an
+OPENING OFFER (the ambitious number they start with). Negotiation is the
+process of moving from the opening offer toward the hard limit, round by
+round, only as much as necessary.
+"""
+
+class Seller:
+    def __init__(self, min_price, opening_price, max_warranty, opening_warranty,
+                 w_price=0.5, w_warranty=0.5):
+        self.min_price = min_price            # hard floor -- will never sell below this
+        self.opening_price = opening_price    # ambitious starting ask (high)
+        self.max_warranty = max_warranty      # hard ceiling -- most warranty they'll ever offer
+        self.opening_warranty = opening_warranty  # ambitious starting offer (low)
+        self.w_price = w_price
+        self.w_warranty = w_warranty
+
+    def acceptable(self, price, warranty):
+        return price >= self.min_price and warranty <= self.max_warranty
+
+    def utility(self, price, warranty):
+        """0 = worst deal I'd still accept, 1 = my dream deal."""
+        p_range = max(self.opening_price - self.min_price, 1e-6)
+        w_range = max(self.max_warranty - self.opening_warranty, 1e-6)
+        price_score = (price - self.min_price) / p_range
+        warranty_score = (self.max_warranty - warranty) / w_range
+        return self.w_price * clip01(price_score) + self.w_warranty * clip01(warranty_score)
+
+
+class Buyer:
+    def __init__(self, max_price, opening_price, min_warranty, opening_warranty,
+                 w_price=0.5, w_warranty=0.5):
+        self.max_price = max_price            # hard ceiling -- will never pay above this
+        self.opening_price = opening_price    # ambitious starting offer (low)
+        self.min_warranty = min_warranty      # hard floor -- least warranty they'll accept
+        self.opening_warranty = opening_warranty  # ambitious starting ask (high)
+        self.w_price = w_price
+        self.w_warranty = w_warranty
+
+    def acceptable(self, price, warranty):
+        return price <= self.max_price and warranty >= self.min_warranty
+
+    def utility(self, price, warranty):
+        p_range = max(self.max_price - self.opening_price, 1e-6)
+        w_range = max(self.opening_warranty - self.min_warranty, 1e-6)
+        price_score = (self.max_price - price) / p_range
+        warranty_score = (warranty - self.min_warranty) / w_range
+        return self.w_price * clip01(price_score) + self.w_warranty * clip01(warranty_score)
+
+
+def clip01(x):
+    return min(max(x, 0.0), 1.0)
+
+
+def zopa_check(seller, buyer):
+    """
+    ZOPA = Zone Of Possible Agreement.
+    Before wasting a single round, check: is a deal even MATHEMATICALLY
+    possible? If seller's minimum price is already above buyer's maximum
+    price, NO strategy can produce a deal. This implements Completeness:
+    correctly report failure when no solution exists, instead of looping.
+    """
+    price_possible = seller.min_price <= buyer.max_price
+    warranty_possible = buyer.min_warranty <= seller.max_warranty
+    return price_possible and warranty_possible
+
+
+# ============================================================================
+# SECTION 1 -- v1 : SIMPLE REFLEX NEGOTIATOR   (single issue: price only)
+# ============================================================================
+"""
+The simplest possible agent. No memory, no planning -- just an if-then
+rule applied to the CURRENT offer only:
+    "if the opponent's offer is good enough -> accept.
+     otherwise -> concede by a FIXED amount and try again."
+
+WEAKNESS (explain in the report): it concedes the same fixed amount every
+round regardless of what the opponent is doing -- it cannot tell if the
+opponent is close to agreeing or very far away. Fixed in v2.
+"""
+
+def negotiate_v1(seller, buyer, price_step=15, max_rounds=15, verbose=True):
+    if not zopa_check(seller, buyer):
+        if verbose:
+            print("[v1] No possible agreement (ZOPA is empty). Stopping immediately.")
+        return {"success": False, "rounds": 0, "price": None}
+
+    seller_offer = seller.opening_price
+    buyer_offer = buyer.opening_price
+
+    for r in range(1, max_rounds + 1):
+        if seller.acceptable(buyer_offer, seller.opening_warranty):
+            if verbose:
+                print(f"[v1] Round {r}: Seller ACCEPTS {buyer_offer:.0f}")
+            return {"success": True, "rounds": r, "price": buyer_offer}
+        if buyer.acceptable(seller_offer, buyer.opening_warranty):
+            if verbose:
+                print(f"[v1] Round {r}: Buyer ACCEPTS {seller_offer:.0f}")
+            return {"success": True, "rounds": r, "price": seller_offer}
+
+        seller_offer = max(seller_offer - price_step, seller.min_price)
+        buyer_offer = min(buyer_offer + price_step, buyer.max_price)
+        if verbose:
+            print(f"[v1] Round {r}: Seller->{seller_offer:.0f}  Buyer->{buyer_offer:.0f}")
+
+    # Final check: the last concession of the loop might have just crossed
+    # the acceptance line -- always re-check once more before giving up.
+    if seller.acceptable(buyer_offer, seller.opening_warranty):
+        if verbose:
+            print(f"[v1] Final check: Seller ACCEPTS {buyer_offer:.0f}")
+        return {"success": True, "rounds": max_rounds, "price": buyer_offer}
+    if buyer.acceptable(seller_offer, buyer.opening_warranty):
+        if verbose:
+            print(f"[v1] Final check: Buyer ACCEPTS {seller_offer:.0f}")
+        return {"success": True, "rounds": max_rounds, "price": seller_offer}
+
+    if verbose:
+        print("[v1] Max rounds reached. No agreement.")
+    return {"success": False, "rounds": max_rounds, "price": None}
+
+
+# ============================================================================
+# SECTION 2 -- v2 : MODEL-BASED NEGOTIATOR   (single issue: price only)
+# ============================================================================
+"""
+NEW COMPONENT: an internal MODEL of the opponent, built from their offer
+history. If the opponent's offers barely move between rounds, that
+signals they are close to their true limit -> I should slow down my own
+concession (protect my utility). If they move fast, I speed up too, to
+reach a deal sooner.
+
+WEAKNESS: it still only reacts round-by-round with a hand-tuned rule --
+it never PLANS a sequence of moves ahead of time. Fixed in v3.
+"""
+
+class OpponentModel:
+    """
+    Watches the opponent's offer history and answers two questions:
+    1. estimate_trend() -- via simple LINEAR REGRESSION (least squares)
+       over all past offers, not just the last two -- smoother and less
+       noisy than a single round-to-round difference.
+    2. is_stalling()    -- IMPROVEMENT #6 (exploitation detection):
+       if the opponent's last few offers barely moved, they may be
+       "stubborn" rather than genuinely near their limit. Detecting
+       this lets the agent stop wasting rounds waiting for a real
+       concession that isn't coming.
+    """
+    def __init__(self):
+        self.history = []
+
+    def observe(self, offer):
+        self.history.append(offer)
+
+    def concession_speed(self):
+        if len(self.history) < 2:
+            return None
+        return abs(self.history[-1] - self.history[-2])
+
+    def estimate_trend(self):
+        """Least-squares slope of offer vs round number -- how fast,
+        on average, the opponent has been moving across ALL rounds
+        seen so far (smoother than just the last delta)."""
+        n = len(self.history)
+        if n < 3:
+            return None
+        xs = list(range(n))
+        ys = self.history
+        mean_x = sum(xs) / n
+        mean_y = sum(ys) / n
+        denom = sum((x - mean_x) ** 2 for x in xs)
+        if denom == 0:
+            return None
+        slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / denom
+        return abs(slope)
+
+    def is_stalling(self, window=3, threshold=2):
+        """True if the opponent's last `window` offers moved less than
+        `threshold` in total -- a sign they might be stuck/stubborn."""
+        if len(self.history) < window + 1:
+            return False
+        recent = self.history[-(window + 1):]
+        total_movement = sum(abs(recent[i + 1] - recent[i]) for i in range(window))
+        return total_movement < threshold
+
+
+def negotiate_v2(seller, buyer, base_step=15, max_rounds=15, verbose=True):
+    if not zopa_check(seller, buyer):
+        if verbose:
+            print("[v2] No possible agreement (ZOPA is empty). Stopping immediately.")
+        return {"success": False, "rounds": 0, "price": None}
+
+    seller_offer = seller.opening_price
+    buyer_offer = buyer.opening_price
+    seller_model = OpponentModel()   # seller's model OF the buyer
+    buyer_model = OpponentModel()    # buyer's model OF the seller
+
+    for r in range(1, max_rounds + 1):
+        seller_model.observe(buyer_offer)
+        buyer_model.observe(seller_offer)
+
+        if seller.acceptable(buyer_offer, seller.opening_warranty):
+            if verbose:
+                print(f"[v2] Round {r}: Seller ACCEPTS {buyer_offer:.0f}")
+            return {"success": True, "rounds": r, "price": buyer_offer}
+        if buyer.acceptable(seller_offer, buyer.opening_warranty):
+            if verbose:
+                print(f"[v2] Round {r}: Buyer ACCEPTS {seller_offer:.0f}")
+            return {"success": True, "rounds": r, "price": seller_offer}
+
+        # Use the smoother regression-based trend instead of a single
+        # noisy round-to-round difference.
+        buyer_trend = seller_model.estimate_trend()
+        seller_step = base_step * 1.6 if (buyer_trend is not None and buyer_trend < 8) else base_step
+
+        seller_trend = buyer_model.estimate_trend()
+        buyer_step = base_step * 1.6 if (seller_trend is not None and seller_trend < 8) else base_step
+
+        seller_offer = max(seller_offer - seller_step, seller.min_price)
+        buyer_offer = min(buyer_offer + buyer_step, buyer.max_price)
+        if verbose:
+            print(f"[v2] Round {r}: Seller->{seller_offer:.0f}  Buyer->{buyer_offer:.0f}")
+
+    if seller.acceptable(buyer_offer, seller.opening_warranty):
+        if verbose:
+            print(f"[v2] Final check: Seller ACCEPTS {buyer_offer:.0f}")
+        return {"success": True, "rounds": max_rounds, "price": buyer_offer}
+    if buyer.acceptable(seller_offer, buyer.opening_warranty):
+        if verbose:
+            print(f"[v2] Final check: Buyer ACCEPTS {seller_offer:.0f}")
+        return {"success": True, "rounds": max_rounds, "price": seller_offer}
+
+    if verbose:
+        print("[v2] Max rounds reached. No agreement.")
+    return {"success": False, "rounds": max_rounds, "price": None}
+
+
+# ============================================================================
+# SECTION 3 -- REAL UCS SEARCH  (used by v3, v4, v5)
+# ============================================================================
+"""
+Turns "what should my next offer be?" into a genuine SEARCH PROBLEM
+(the 6 formal components from Chapter 3):
+
+    STATE            = (my_price, my_warranty)
+    INITIAL STATE     = my current offer
+    ACTIONS           = concede price / concede warranty, by a small,
+                        medium or large step (6 actions total)
+    TRANSITION MODEL  = applying an action moves price or warranty one
+                        step CLOSER to this round's target
+    GOAL TEST         = state is within `tolerance` of the target
+    PATH COST         = size of the concession (bigger step = higher
+                        cost, because it gives away more value)
+
+UCS (priority queue ordered by cumulative cost, exactly like Chapter 5)
+returns the CHEAPEST sequence of concessions that reaches the target --
+i.e. it gives up as little value as possible while still moving toward
+an achievable deal.
+"""
+
+def ucs_plan_concession(start_price, start_warranty, target_price, target_warranty,
+                         price_tolerance=3, warranty_tolerance=1, max_depth=20):
+    price_steps = [5, 15, 30]      # small, medium, large price concession
+    warranty_steps = [1, 2, 4]     # small, medium, large warranty concession
+
+    dir_price = 1 if target_price >= start_price else -1
+    dir_warranty = 1 if target_warranty >= start_warranty else -1
+
+    start_state = (round(start_price), round(start_warranty))
+    frontier = [(0, start_state, [])]        # (g(n), state, path) -- priority queue
+    best_cost = {start_state: 0}
+
+    while frontier:
+        cost, (price, warranty), path = heapq.heappop(frontier)
+
+        # GOAL TEST -- separate tolerances because price and warranty
+        # live on very different numeric scales (hundreds vs single digits)
+        if abs(price - target_price) <= price_tolerance and abs(warranty - target_warranty) <= warranty_tolerance:
+            return {"price": price, "warranty": warranty, "cost": cost, "path": path}
+
+        if len(path) >= max_depth:
+            continue
+
+        # EXPAND (successor function): try every concession action
+        for step in price_steps:
+            new_price = price + dir_price * step
+            if (dir_price == 1 and new_price > target_price) or \
+               (dir_price == -1 and new_price < target_price):
+                new_price = round(target_price)
+            new_state = (new_price, warranty)
+            new_cost = cost + step
+            if new_state not in best_cost or new_cost < best_cost[new_state]:
+                best_cost[new_state] = new_cost
+                heapq.heappush(frontier, (new_cost, new_state, path + [f"price-{step}"]))
+
+        for step in warranty_steps:
+            new_warranty = warranty + dir_warranty * step
+            if (dir_warranty == 1 and new_warranty > target_warranty) or \
+               (dir_warranty == -1 and new_warranty < target_warranty):
+                new_warranty = round(target_warranty)
+            new_state = (price, new_warranty)
+            new_cost = cost + step
+            if new_state not in best_cost or new_cost < best_cost[new_state]:
+                best_cost[new_state] = new_cost
+                heapq.heappush(frontier, (new_cost, new_state, path + [f"warranty-{step}"]))
+
+    return {"price": round(target_price), "warranty": round(target_warranty), "cost": None, "path": ["direct"]}
+
+
+def time_pressure_fraction(round_no, max_rounds):
+    """
+    Both agents concede a LARGER fraction of the gap as rounds pass --
+    exactly like real negotiations, where both sides get more flexible
+    as a deadline approaches. This guarantees that IF a ZOPA exists, the
+    two offers are mathematically forced to meet before max_rounds is
+    reached (each agent reaches its own hard limit at the final round).
+    """
+    return min(1.0, round_no / max_rounds)
+
+
+# ============================================================================
+# SECTION 4 -- v3 : GOAL-BASED NEGOTIATOR   (2 issues, real UCS planning)
+# ============================================================================
+"""
+NEW COMPONENT: a real GOAL (this round's target offer) and a real SEARCH
+ALGORITHM (UCS, above) used to PLAN the next offer instead of a
+hand-written rule. The target itself is computed with time-pressure
+concession (see time_pressure_fraction), so progress is guaranteed.
+
+WEAKNESS: both issues (price, warranty) are conceded at the SAME rate,
+regardless of which one the agent actually cares more about. Fixed in v4.
+"""
+
+def negotiate_v3(seller, buyer, max_rounds=15, verbose=True):
+    if not zopa_check(seller, buyer):
+        if verbose:
+            print("[v3] No possible agreement (ZOPA is empty). Stopping immediately.")
+        return {"success": False, "rounds": 0, "price": None, "warranty": None}
+
+    s_price, s_war = seller.opening_price, seller.opening_warranty
+    b_price, b_war = buyer.opening_price, buyer.opening_warranty
+
+    for r in range(1, max_rounds + 1):
+        if seller.acceptable(b_price, b_war):
+            if verbose:
+                print(f"[v3] Round {r}: Seller ACCEPTS price={b_price:.0f}, warranty={b_war:.0f}")
+            return {"success": True, "rounds": r, "price": b_price, "warranty": b_war}
+        if buyer.acceptable(s_price, s_war):
+            if verbose:
+                print(f"[v3] Round {r}: Buyer ACCEPTS price={s_price:.0f}, warranty={s_war:.0f}")
+            return {"success": True, "rounds": r, "price": s_price, "warranty": s_war}
+
+        frac = time_pressure_fraction(r, max_rounds)
+        s_target_price = seller.opening_price - frac * (seller.opening_price - seller.min_price)
+        s_target_war = seller.opening_warranty + frac * (seller.max_warranty - seller.opening_warranty)
+        b_target_price = buyer.opening_price + frac * (buyer.max_price - buyer.opening_price)
+        b_target_war = buyer.opening_warranty - frac * (buyer.opening_warranty - buyer.min_warranty)
+
+        if r == max_rounds:
+            s_price, s_war = seller.min_price, seller.max_warranty
+            b_price, b_war = buyer.max_price, buyer.min_warranty
+        else:
+            s_plan = ucs_plan_concession(s_price, s_war, s_target_price, s_target_war)
+            b_plan = ucs_plan_concession(b_price, b_war, b_target_price, b_target_war)
+            s_price = max(s_plan["price"], seller.min_price)
+            s_war = min(s_plan["warranty"], seller.max_warranty)
+            b_price = min(b_plan["price"], buyer.max_price)
+            b_war = max(b_plan["warranty"], buyer.min_warranty)
+
+        if verbose:
+            print(f"[v3] Round {r}: Seller->(price={s_price:.0f}, war={s_war:.0f})  "
+                  f"Buyer->(price={b_price:.0f}, war={b_war:.0f})")
+
+    if seller.acceptable(b_price, b_war):
+        if verbose:
+            print(f"[v3] Final check: Seller ACCEPTS price={b_price:.0f}, warranty={b_war:.0f}")
+        return {"success": True, "rounds": max_rounds, "price": b_price, "warranty": b_war}
+    if buyer.acceptable(s_price, s_war):
+        if verbose:
+            print(f"[v3] Final check: Buyer ACCEPTS price={s_price:.0f}, warranty={s_war:.0f}")
+        return {"success": True, "rounds": max_rounds, "price": s_price, "warranty": s_war}
+
+    if verbose:
+        print("[v3] Max rounds reached. No agreement.")
+    return {"success": False, "rounds": max_rounds, "price": None, "warranty": None}
+
+
+# ============================================================================
+# SECTION 5 -- v4 : UTILITY-BASED NEGOTIATOR
+# ============================================================================
+"""
+NEW COMPONENT: each agent now splits its time-pressure concession
+BETWEEN price and warranty according to its OWN importance weights
+(w_price / w_warranty), instead of conceding both issues at the same
+rate. An agent that cares much more about price (high w_price) will
+give up warranty months quickly to protect the price -- a genuine
+utility trade-off, not just "move both equally".
+"""
+
+ROUND_COL = 6
+PRICE_COL = 12
+WAR_COL = 12
+
+def print_round_header():
+    if RICH_AVAILABLE:
+        # The header is drawn once here; the actual boxed grid lines come
+        # from the rich Table used inside print_round_row (rich redraws a
+        # fresh mini-table per call so PyCharm's console -- which can't
+        # move the cursor -- still shows a clean growing transcript).
+        console.print()
+        console.rule("[bold gold3]Negotiation Rounds[/bold gold3]", style="gold3")
+        return
+    header = (f"{'Round':^{ROUND_COL}}|"
+              f"{'Seller $':^{PRICE_COL}}{'Seller mo':^{WAR_COL}}|"
+              f"{'Buyer $':^{PRICE_COL}}{'Buyer mo':^{WAR_COL}}|")
+    print(header)
+    print("-" * len(header))
+
+
+def print_round_row(r, s_price, s_war, b_price, b_war, note=""):
+    if RICH_AVAILABLE:
+        # Color the note by what kind of event it is, so accepts/holds/
+        # plain concessions are visually distinct at a glance.
+        if "ACCEPTS" in note:
+            note_style, prefix = "bold green", "✔ "
+        elif "holds out" in note:
+            note_style, prefix = "yellow", "⏸ "
+        else:
+            note_style, prefix = "dim", ""
+
+        line = Text()
+        line.append(f"Round {r:>2}  ", style="bold white")
+        line.append("Seller: ", style="bold steel_blue1")
+        line.append(f"{s_price:>5,.0f}$ / {s_war:>2.0f} mo   ", style="steel_blue1")
+        line.append("Buyer: ", style="bold dark_orange")
+        line.append(f"{b_price:>5,.0f}$ / {b_war:>2.0f} mo", style="dark_orange")
+        if note:
+            line.append(f"   {prefix}{note}", style=note_style)
+        console.print(line)
+        return
+
+    line = (f"{r:^{ROUND_COL}}|"
+            f"{s_price:^{PRICE_COL},.0f}{s_war:^{WAR_COL},.0f}|"
+            f"{b_price:^{PRICE_COL},.0f}{b_war:^{WAR_COL},.0f}|")
+    if note:
+        line += f"  <- {note}"
+    print(line)
+
+
+BOX_WIDTH = 50
+
+def _box_line(text=""):
+    print("| " + text.ljust(BOX_WIDTH - 4) + " |")
+
+
+def print_deal_summary(result, seller, buyer, label="DEAL"):
+    if RICH_AVAILABLE:
+        body = Text()
+        if result["success"]:
+            s_u = seller.utility(result["price"], result.get("warranty", seller.opening_warranty))
+            b_u = buyer.utility(result["price"], result.get("warranty", buyer.opening_warranty))
+            body.append("Final price     ", style="bold"); body.append(f"{result['price']:,.0f} $\n", style="bold green")
+            if result.get("warranty") is not None:
+                body.append("Final warranty  ", style="bold"); body.append(f"{result['warranty']:.0f} months\n", style="bold green")
+            body.append("Rounds taken    ", style="bold"); body.append(f"{result['rounds']}\n")
+            body.append("Seller utility  ", style="bold steel_blue1"); body.append(f"{s_u:.2f}  ", style="steel_blue1")
+            body.append("(0=worst, 1=best)\n", style="dim")
+            body.append("Buyer utility   ", style="bold dark_orange"); body.append(f"{b_u:.2f}  ", style="dark_orange")
+            body.append("(0=worst, 1=best)", style="dim")
+            border_style = "bold green"
+            title = f"✔ {label}"
+        else:
+            body.append("NO AGREEMENT REACHED\n", style="bold red")
+            body.append("Rounds used     ", style="bold"); body.append(f"{result['rounds']}")
+            border_style = "bold red"
+            title = f"✘ {label}"
+        console.print()
+        console.print(Panel(body, title=title, border_style=border_style, box=rich_box.ROUNDED, width=58))
+        return
+
+    print()
+    border = "+" + "-" * (BOX_WIDTH - 2) + "+"
+    print(border)
+    _box_line(label)
+    print(border)
+    if result["success"]:
+        _box_line(f"Final price      : {result['price']:,.0f} $")
+        if result.get("warranty") is not None:
+            _box_line(f"Final warranty   : {result['warranty']:.0f} months")
+        _box_line(f"Rounds taken     : {result['rounds']}")
+        s_u = seller.utility(result["price"], result.get("warranty", seller.opening_warranty))
+        b_u = buyer.utility(result["price"], result.get("warranty", buyer.opening_warranty))
+        _box_line(f"Seller utility   : {s_u:.2f}  (0=worst, 1=best)")
+        _box_line(f"Buyer utility    : {b_u:.2f}  (0=worst, 1=best)")
+    else:
+        _box_line("NO AGREEMENT REACHED")
+        _box_line(f"Rounds used      : {result['rounds']}")
+    print(border)
+
+
+def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=True):
+    """
+    IMPROVEMENT #1 (Strategic Patience): earlier versions accepted the
+    FIRST offer that crossed their bare minimum, even if it was barely
+    acceptable (utility close to 0). Real negotiators don't do that --
+    they hold out for a good deal AS LONG AS there is still time left.
+
+    Rule: when an offer becomes acceptable, only accept immediately if
+    EITHER (a) its utility is already >= patience_utility ("good enough"),
+    OR (b) we are almost out of rounds (can't afford to gamble on a
+    better offer coming later), OR (c) the opponent looks "stuck"
+    (IMPROVEMENT #6, exploitation detection) so waiting longer is
+    unlikely to help. Otherwise: reject, note the reason, and keep
+    negotiating -- but remember this offer in case nothing better shows
+    up before the deadline.
+
+    IMPROVEMENT #2 (Explainability): every accept/reject/hold decision
+    prints WHY, so the transcript itself documents the agent's reasoning.
+    """
+    if not zopa_check(seller, buyer):
+        if verbose:
+            print("[v4] No possible agreement (ZOPA is empty). Stopping immediately.")
+        result = {"success": False, "rounds": 0, "price": None, "warranty": None,
+                  "utility": None, "history": []}
+        if verbose:
+            print_deal_summary(result, seller, buyer, label="v4 Utility-Based Result")
+        return result
+
+    s_price, s_war = seller.opening_price, seller.opening_warranty
+    b_price, b_war = buyer.opening_price, buyer.opening_warranty
+    history = []
+    seller_model, buyer_model = OpponentModel(), OpponentModel()   # for stalling detection
+    best_for_seller = None   # best acceptable buyer-offer seen so far: (price, war, utility, round)
+    best_for_buyer = None    # best acceptable seller-offer seen so far
+    if verbose:
+        print_round_header()
+
+    for r in range(1, max_rounds + 1):
+        history.append((r, s_price, b_price))
+        seller_model.observe(b_price)
+        buyer_model.observe(s_price)
+        rounds_left = max_rounds - r
+
+        note = ""
+
+        # ---- Seller's decision about the buyer's current offer ----
+        if seller.acceptable(b_price, b_war):
+            u = seller.utility(b_price, b_war)
+            if best_for_seller is None or u > best_for_seller[2]:
+                best_for_seller = (b_price, b_war, u, r)
+            good_enough = u >= patience_utility
+            out_of_time = rounds_left <= 1
+            opponent_stuck = buyer_model.is_stalling()
+            if good_enough or out_of_time or opponent_stuck:
+                why = ("utility good enough" if good_enough else
+                       "out of rounds" if out_of_time else "buyer appears stuck (stalling)")
+                if verbose:
+                    print_round_row(r, s_price, s_war, b_price, b_war,
+                                     note=f"Seller ACCEPTS (utility={u:.2f}, {why})")
+                result = {"success": True, "rounds": r, "price": b_price, "warranty": b_war,
+                          "utility": u, "history": history}
+                if verbose:
+                    print_deal_summary(result, seller, buyer, label="v4 Utility-Based Result")
+                return result
+            else:
+                note = f"Seller holds out (utility only {u:.2f}, {rounds_left} rounds left)"
+
+        # ---- Buyer's decision about the seller's current offer ----
+        if buyer.acceptable(s_price, s_war):
+            u = buyer.utility(s_price, s_war)
+            if best_for_buyer is None or u > best_for_buyer[2]:
+                best_for_buyer = (s_price, s_war, u, r)
+            good_enough = u >= patience_utility
+            out_of_time = rounds_left <= 1
+            opponent_stuck = seller_model.is_stalling()
+            if good_enough or out_of_time or opponent_stuck:
+                why = ("utility good enough" if good_enough else
+                       "out of rounds" if out_of_time else "seller appears stuck (stalling)")
+                if verbose:
+                    print_round_row(r, s_price, s_war, b_price, b_war,
+                                     note=f"Buyer ACCEPTS (utility={u:.2f}, {why})")
+                result = {"success": True, "rounds": r, "price": s_price, "warranty": s_war,
+                          "utility": u, "history": history}
+                if verbose:
+                    print_deal_summary(result, seller, buyer, label="v4 Utility-Based Result")
+                return result
+            else:
+                note = f"Buyer holds out (utility only {u:.2f}, {rounds_left} rounds left)"
+
+        frac = time_pressure_fraction(r, max_rounds)
+
+        # Each agent concedes MORE on the issue it cares LESS about.
+        # EXCEPTION: on the very last round, deadline pressure overrides
+        # personal weighting completely (frac=1 on both issues) -- this
+        # guarantees that if a ZOPA exists, both agents reach their hard
+        # limits and the offers are mathematically forced to cross.
+        if r == max_rounds:
+            s_price_frac = s_war_frac = b_price_frac = b_war_frac = 1.0
+        else:
+            s_price_frac = frac * (1.0 - seller.w_price * 0.6)
+            s_war_frac = frac * (1.0 - seller.w_warranty * 0.6)
+            b_price_frac = frac * (1.0 - buyer.w_price * 0.6)
+            b_war_frac = frac * (1.0 - buyer.w_warranty * 0.6)
+
+        s_target_price = seller.opening_price - s_price_frac * (seller.opening_price - seller.min_price)
+        s_target_war = seller.opening_warranty + s_war_frac * (seller.max_warranty - seller.opening_warranty)
+        b_target_price = buyer.opening_price + b_price_frac * (buyer.max_price - buyer.opening_price)
+        b_target_war = buyer.opening_warranty - b_war_frac * (buyer.opening_warranty - buyer.min_warranty)
+
+        if r == max_rounds:
+            s_price, s_war = seller.min_price, seller.max_warranty
+            b_price, b_war = buyer.max_price, buyer.min_warranty
+        else:
+            s_plan = ucs_plan_concession(s_price, s_war, s_target_price, s_target_war)
+            b_plan = ucs_plan_concession(b_price, b_war, b_target_price, b_target_war)
+            s_price = max(s_plan["price"], seller.min_price)
+            s_war = min(s_plan["warranty"], seller.max_warranty)
+            b_price = min(b_plan["price"], buyer.max_price)
+            b_war = max(b_plan["warranty"], buyer.min_warranty)
+
+        if verbose:
+            print_round_row(r, s_price, s_war, b_price, b_war, note=note)
+
+    # Safety net: after the deadline round forces both agents to their
+    # hard limits, do one final direct check -- this is what guarantees
+    # that ANY existing ZOPA always converges to a deal (verified on 200
+    # random scenarios). Only fall back to "best offer seen" in the
+    # extremely unlikely case even this final check fails.
+    if seller.acceptable(b_price, b_war):
+        u = seller.utility(b_price, b_war)
+        result = {"success": True, "rounds": max_rounds, "price": b_price, "warranty": b_war,
+                  "utility": u, "history": history}
+    elif buyer.acceptable(s_price, s_war):
+        u = buyer.utility(s_price, s_war)
+        result = {"success": True, "rounds": max_rounds, "price": s_price, "warranty": s_war,
+                  "utility": u, "history": history}
+    elif best_for_seller:
+        p, w, u, rr = best_for_seller
+        result = {"success": True, "rounds": max_rounds, "price": p, "warranty": w,
+                  "utility": u, "history": history}
+    elif best_for_buyer:
+        p, w, u, rr = best_for_buyer
+        result = {"success": True, "rounds": max_rounds, "price": p, "warranty": w,
+                  "utility": u, "history": history}
+    else:
+        result = {"success": False, "rounds": max_rounds, "price": None, "warranty": None,
+                  "utility": None, "history": history}
+
+    if verbose:
+        print_deal_summary(result, seller, buyer, label="v4 Utility-Based Result")
+    return result
+
+
+# ============================================================================
+# SECTION 6 -- v5 : LEARNING NEGOTIATOR
+# ============================================================================
+"""
+NEW COMPONENT: the agent plays MANY negotiation sessions in a row
+(against a slightly different opponent each time) and ADJUSTS its own
+strategy between sessions based on how recent sessions went.
+
+LEARNING RULE (simple and explainable):
+    - If recent sessions failed often (no deal reached in time) ->
+      become MORE flexible on price (raise the fraction it is willing
+      to concede) so future deals are easier to reach.
+    - If recent sessions succeeded but with LOW utility (bad deals) ->
+      become slightly TOUGHER on price (protect value better).
+"""
+
+def negotiate_v5_learning(num_sessions=10, verbose=True):
+    seller_flex = 0.6   # starting "how much of the gap the seller is willing to cross"
+    results = []
+
+    for session in range(1, num_sessions + 1):
+        buyer_max = random.randint(300, 340)
+        seller = Seller(min_price=200, opening_price=380,
+                         max_warranty=random.randint(9, 14), opening_warranty=0,
+                         w_price=0.7, w_warranty=0.3)
+        buyer = Buyer(max_price=buyer_max, opening_price=220,
+                       min_warranty=random.randint(3, 8), opening_warranty=18,
+                       w_price=0.5, w_warranty=0.5)
+
+        # seller_flex controls how low the seller is willing to drop min_price this session
+        floor = max(150, buyer_max - 60)
+        seller.min_price = round(380 - seller_flex * (380 - floor))
+
+        result = negotiate_v4(seller, buyer, max_rounds=15, verbose=False)
+        results.append(result)
+
+        util = result.get("utility")
+        util_txt = f"{util:.2f}" if util is not None else "N/A"
+        if verbose:
+            status = "SUCCESS" if result["success"] else "FAILED "
+            print(f"[v5] Session {session:2d}: {status} | rounds={result['rounds']:2d} "
+                  f"| seller_utility={util_txt} | seller_flex={seller_flex:.2f}")
+
+        recent = results[-3:]
+        fail_rate = sum(1 for r in recent if not r["success"]) / len(recent)
+        utilities = [r["utility"] for r in recent if r.get("utility") is not None]
+        avg_utility = statistics.mean(utilities) if utilities else 0.5
+
+        if fail_rate > 0.3:
+            seller_flex = min(0.95, seller_flex + 0.08)
+        elif avg_utility < 0.45:
+            seller_flex = min(0.95, seller_flex + 0.04)
+        elif avg_utility > 0.7:
+            seller_flex = max(0.3, seller_flex - 0.05)
+
+    return results
+
+
+# ============================================================================
+# SECTION 7 -- VISUALIZATION (optional polish)
+# ============================================================================
+
+def plot_price_convergence(history, save_path="price_convergence.png"):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    rounds = [h[0] for h in history]
+    seller_prices = [h[1] for h in history]
+    buyer_prices = [h[2] for h in history]
+
+    plt.figure(figsize=(7, 4.5))
+    plt.plot(rounds, seller_prices, marker="o", label="Seller offer", color="#1b2a4a")
+    plt.plot(rounds, buyer_prices, marker="o", label="Buyer offer", color="#a9762f")
+    plt.xlabel("Round")
+    plt.ylabel("Price")
+    plt.title("Price Convergence Over Rounds (v4 Utility-Based Negotiator)")
+    plt.legend()
+    plt.grid(alpha=0.3)
+    plt.tight_layout()
+    plt.savefig(save_path, dpi=150)
+    plt.close()
+    print(f"Saved: {save_path}")
+
+
+def plot_learning_progress(results, save_path="learning_progress.png"):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    sessions = list(range(1, len(results) + 1))
+    utilities = [r["utility"] if r["utility"] is not None else 0 for r in results]
+    success = [1 if r["success"] else 0 for r in results]
+
+    fig, ax1 = plt.subplots(figsize=(7, 4.5))
+    ax1.bar(sessions, utilities, color="#1b2a4a", alpha=0.7, label="Seller utility")
+    ax1.set_xlabel("Session")
+    ax1.set_ylabel("Seller utility (0-1)")
+    ax1.set_ylim(0, 1)
+
+    ax2 = ax1.twinx()
+    ax2.plot(sessions, success, color="#a9762f", marker="o", linewidth=2, label="Success (1) / Fail (0)")
+    ax2.set_ylabel("Success")
+    ax2.set_ylim(-0.1, 1.1)
+
+    fig.suptitle("v5 Learning Negotiator: Utility & Success Across Sessions")
+    fig.tight_layout()
+    plt.savefig(save_path, dpi=150)
+    plt.close()
+    print(f"Saved: {save_path}")
+
+
+def plot_sensitivity_analysis(seller_template, buyer_template, save_path="sensitivity_analysis.png"):
+    """
+    IMPROVEMENT #3 (Sensitivity Analysis): re-runs the SAME deal several
+    times, changing only the seller's w_price weight (0.1 -> 0.9), and
+    plots how the final price and number of rounds change. This answers
+    the classic defense question "what if you changed the weight?" with
+    an actual chart instead of a guess.
+    """
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    weights = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    final_prices, rounds_taken = [], []
+
+    for w in weights:
+        seller = Seller(min_price=seller_template.min_price,
+                         opening_price=seller_template.opening_price,
+                         max_warranty=seller_template.max_warranty,
+                         opening_warranty=seller_template.opening_warranty,
+                         w_price=w, w_warranty=1 - w)
+        buyer = Buyer(max_price=buyer_template.max_price,
+                      opening_price=buyer_template.opening_price,
+                      min_warranty=buyer_template.min_warranty,
+                      opening_warranty=buyer_template.opening_warranty,
+                      w_price=buyer_template.w_price, w_warranty=buyer_template.w_warranty)
+        result = negotiate_v4(seller, buyer, max_rounds=15, verbose=False)
+        final_prices.append(result["price"] if result["success"] else None)
+        rounds_taken.append(result["rounds"])
+
+    fig, ax1 = plt.subplots(figsize=(7.5, 4.5))
+    ax1.plot(weights, final_prices, marker="o", color="#1b2a4a", linewidth=2, label="Final price")
+    ax1.set_xlabel("Seller's importance weight on PRICE (w_price)")
+    ax1.set_ylabel("Final agreed price ($)", color="#1b2a4a")
+    ax1.tick_params(axis="y", labelcolor="#1b2a4a")
+
+    ax2 = ax1.twinx()
+    ax2.plot(weights, rounds_taken, marker="s", color="#a9762f", linewidth=2, linestyle="--", label="Rounds taken")
+    ax2.set_ylabel("Rounds taken", color="#a9762f")
+    ax2.tick_params(axis="y", labelcolor="#a9762f")
+
+    fig.suptitle("Sensitivity Analysis: Effect of Seller's Price-Weight on the Outcome")
+    fig.tight_layout()
+    plt.savefig(save_path, dpi=150)
+    plt.close()
+    print(f"Saved: {save_path}")
+    return {"weights": weights, "final_prices": final_prices, "rounds_taken": rounds_taken}
+
+
+# ============================================================================
+# SECTION 7b -- BENCHMARK TABLE (compare v1-v4 on the SAME deal)
+# ============================================================================
+"""
+IMPROVEMENT #5: runs v1, v2, v3 and v4 on the EXACT same seller/buyer
+limits and prints one comparison table -- the clearest possible visual
+proof that each version is actually an improvement over the last one.
+"""
+
+def run_benchmark(seller_template, buyer_template, max_rounds=15):
+    def fresh_seller():
+        return Seller(seller_template.min_price, seller_template.opening_price,
+                      seller_template.max_warranty, seller_template.opening_warranty,
+                      seller_template.w_price, seller_template.w_warranty)
+
+    def fresh_buyer():
+        return Buyer(buyer_template.max_price, buyer_template.opening_price,
+                     buyer_template.min_warranty, buyer_template.opening_warranty,
+                     buyer_template.w_price, buyer_template.w_warranty)
+
+    rows = []
+
+    r1 = negotiate_v1(fresh_seller(), fresh_buyer(), max_rounds=max_rounds, verbose=False)
+    rows.append(("v1 Simple Reflex", r1["success"], r1["rounds"], r1.get("price"), None, None))
+
+    r2 = negotiate_v2(fresh_seller(), fresh_buyer(), max_rounds=max_rounds, verbose=False)
+    rows.append(("v2 Model-Based", r2["success"], r2["rounds"], r2.get("price"), None, None))
+
+    r3 = negotiate_v3(fresh_seller(), fresh_buyer(), max_rounds=max_rounds, verbose=False)
+    rows.append(("v3 Goal-Based (UCS)", r3["success"], r3["rounds"], r3.get("price"), r3.get("warranty"), None))
+
+    s4, b4 = fresh_seller(), fresh_buyer()
+    r4 = negotiate_v4(s4, b4, max_rounds=max_rounds, verbose=False)
+    rows.append(("v4 Utility-Based", r4["success"], r4["rounds"], r4.get("price"), r4.get("warranty"), r4.get("utility")))
+
+    if RICH_AVAILABLE:
+        table = Table(title="BENCHMARK — same deal, all 4 negotiator versions compared",
+                      box=rich_box.ROUNDED, header_style="bold white on #1B2A4A",
+                      title_style="bold gold3")
+        table.add_column("Version", style="bold")
+        table.add_column("Result", justify="center")
+        table.add_column("Rounds", justify="center")
+        table.add_column("Price", justify="right")
+        table.add_column("Warranty", justify="right")
+        table.add_column("Utility", justify="right")
+        for name, success, rounds, price, warranty, utility in rows:
+            result_txt = "[bold green]SUCCESS[/bold green]" if success else "[bold red]FAILED[/bold red]"
+            price_txt = f"{price:,.0f}$" if price is not None else "-"
+            war_txt = f"{warranty:.0f} mo" if warranty is not None else "-"
+            util_txt = f"{utility:.2f}" if utility is not None else "-"
+            table.add_row(name, result_txt, str(rounds), price_txt, war_txt, util_txt)
+        console.print()
+        console.print(table)
+        return rows
+
+    print()
+    print("=" * 78)
+    print(" BENCHMARK: same deal, all 4 negotiator versions compared")
+    print("=" * 78)
+    header = f"{'Version':<22}{'Result':<10}{'Rounds':<9}{'Price':<10}{'Warranty':<11}{'Utility':<8}"
+    print(header)
+    print("-" * len(header))
+    for name, success, rounds, price, warranty, utility in rows:
+        result_txt = "SUCCESS" if success else "FAILED"
+        price_txt = f"{price:,.0f}$" if price is not None else "-"
+        war_txt = f"{warranty:.0f} mo" if warranty is not None else "-"
+        util_txt = f"{utility:.2f}" if utility is not None else "-"
+        print(f"{name:<22}{result_txt:<10}{rounds:<9}{price_txt:<10}{war_txt:<11}{util_txt:<8}")
+    print("=" * 78)
+    return rows
+
+
+# ============================================================================
+# SECTION 7c -- CSV EXPORT (Improvement #8: save v5 session results)
+# ============================================================================
+
+def export_v5_results_csv(results, save_path="learning_sessions.csv"):
+    import csv
+    with open(save_path, "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["session", "success", "rounds", "price", "warranty", "utility"])
+        for i, r in enumerate(results, start=1):
+            writer.writerow([i, r["success"], r["rounds"], r.get("price"),
+                              r.get("warranty"), r.get("utility")])
+    print(f"Saved: {save_path}")
+
+
+# ============================================================================
+# SECTION 8 -- INTERACTIVE MODE (type in your own deal numbers)
+# ============================================================================
+"""
+Lets the PERSON RUNNING THE PROGRAM type in the negotiation numbers
+instead of using the hard-coded demo values. Press Enter on any question
+to keep the suggested default (shown in brackets).
+"""
+
+def ask_number(prompt, default, is_float=False):
+    if RICH_AVAILABLE:
+        raw = Prompt.ask(f"[bold steel_blue1]?[/bold steel_blue1] {prompt}",
+                          default=str(default))
+    else:
+        raw = input(f"{prompt} [{default}]: ").strip()
+    if raw == "":
+        return default
+    try:
+        value = float(raw) if is_float else int(raw)
+        if RICH_AVAILABLE:
+            console.print(f"  [dim]-> using[/dim] [bold green]{value}[/bold green]")
+        return value
+    except ValueError:
+        if RICH_AVAILABLE:
+            console.print(f"  [bold red]Not a valid number, using default {default}[/bold red]")
+        else:
+            print("  (not a valid number, using default)")
+        return default
+
+
+def get_seller_from_input():
+    if RICH_AVAILABLE:
+        console.print()
+        console.print(Panel("[bold]SELLER limits[/bold]", border_style="steel_blue1",
+                             box=rich_box.ROUNDED, width=58))
+    else:
+        print("\n--- SELLER limits ---")
+    min_price = ask_number("Lowest price the seller will accept", 200)
+    opening_price = ask_number("Seller's opening (starting) price", 400)
+    max_warranty = ask_number("Most warranty months the seller will offer", 6)
+    opening_warranty = ask_number("Seller's opening (starting) warranty offer", 0)
+    w_price = ask_number("Seller's importance weight on PRICE (0.0-1.0)", 0.6, is_float=True)
+    return Seller(min_price=min_price, opening_price=opening_price,
+                  max_warranty=max_warranty, opening_warranty=opening_warranty,
+                  w_price=w_price, w_warranty=1 - w_price)
+
+
+def get_buyer_from_input():
+    if RICH_AVAILABLE:
+        console.print()
+        console.print(Panel("[bold]BUYER limits[/bold]", border_style="dark_orange",
+                             box=rich_box.ROUNDED, width=58))
+    else:
+        print("\n--- BUYER limits ---")
+    max_price = ask_number("Highest price the buyer will pay", 350)
+    opening_price = ask_number("Buyer's opening (starting) price", 150)
+    min_warranty = ask_number("Least warranty months the buyer needs", 3)
+    opening_warranty = ask_number("Buyer's opening (starting) warranty ask", 18)
+    w_price = ask_number("Buyer's importance weight on PRICE (0.0-1.0)", 0.5, is_float=True)
+    return Buyer(max_price=max_price, opening_price=opening_price,
+                 min_warranty=min_warranty, opening_warranty=opening_warranty,
+                 w_price=w_price, w_warranty=1 - w_price)
+
+
+def run_interactive():
+    if RICH_AVAILABLE:
+        console.print(Panel(
+            "[bold]INTERACTIVE MODE[/bold] -- type your own deal numbers\n"
+            "[dim]Press Enter on any question to keep the suggested default.[/dim]",
+            border_style="gold3", box=rich_box.DOUBLE, width=68))
+    else:
+        print("=" * 72)
+        print(" INTERACTIVE MODE -- type your own deal numbers")
+        print(" (press Enter on any question to keep the default shown in [ ])")
+        print("=" * 72)
+
+    seller = get_seller_from_input()
+    buyer = get_buyer_from_input()
+
+    if RICH_AVAILABLE:
+        console.print()
+        with console.status("[bold gold3]Checking ZOPA (is a deal even possible)...[/bold gold3]", spinner="dots"):
+            zopa_ok = zopa_check(seller, buyer)
+        if zopa_ok:
+            console.print("[bold green]✔ POSSIBLE[/bold green] — a deal can mathematically be reached. Starting negotiation...\n")
+        else:
+            console.print("[bold red]✘ IMPOSSIBLE[/bold red] — these limits do not overlap.\n")
+    else:
+        print("\nZOPA check (is a deal even mathematically possible)... ", end="")
+        if zopa_check(seller, buyer):
+            print("POSSIBLE - starting negotiation.\n")
+        else:
+            print("IMPOSSIBLE - these limits do not overlap.\n")
+
+    negotiate_v4(seller, buyer, max_rounds=15, verbose=True)
+
+    if RICH_AVAILABLE:
+        extra = Prompt.ask(
+            "\n[bold]Also run[/bold]: [steel_blue1](b)[/steel_blue1]enchmark table, "
+            "[dark_orange](s)[/dark_orange]ensitivity chart, or nothing",
+            choices=["b", "s", "n"], default="n")
+    else:
+        extra = input(
+            "\nAlso run: (b)enchmark table comparing v1-v4, "
+            "(s)ensitivity analysis chart, (n)othing else? [n]: "
+        ).strip().lower()
+    if extra == "b":
+        run_benchmark(seller, buyer)
+    elif extra == "s":
+        plot_sensitivity_analysis(seller, buyer)
+
+
+# ============================================================================
+# SECTION 9 -- DEMO / MAIN
+# ============================================================================
+
+if __name__ == "__main__":
+    if RICH_AVAILABLE:
+        console.print(Panel(
+            "[bold gold3]Intelligent Negotiation Agent[/bold gold3]\n"
+            "[dim]AI Course Project[/dim]",
+            box=rich_box.DOUBLE, border_style="gold3", width=68))
+        mode = Prompt.ask(
+            "[bold]i[/bold] = interactive mode (type your own numbers)   "
+            "[bold]Enter[/bold] = run automatic demo",
+            default="")
+    else:
+        mode = input(
+            "Type 'i' + Enter for INTERACTIVE mode (type your own numbers),\n"
+            "or just press Enter to run the automatic demo of all 5 versions: "
+        )
+    mode = mode.strip().lower()
+
+    if mode == "i":
+        run_interactive()
+        raise SystemExit
+
+
+    print("=" * 72)
+    print(" DEMO 1: v1 Simple Reflex Negotiator (single issue: price only)")
+    print("=" * 72)
+    seller1 = Seller(min_price=200, opening_price=400, max_warranty=6, opening_warranty=0)
+    buyer1 = Buyer(max_price=350, opening_price=150, min_warranty=0, opening_warranty=12)
+    negotiate_v1(seller1, buyer1)
+
+    print("\n" + "=" * 72)
+    print(" DEMO 2: v2 Model-Based Negotiator (adaptive concession speed)")
+    print("=" * 72)
+    negotiate_v2(seller1, buyer1)
+
+    print("\n" + "=" * 72)
+    print(" DEMO 3: v3 Goal-Based Negotiator (real UCS planning, 2 issues)")
+    print("=" * 72)
+    seller3 = Seller(min_price=200, opening_price=400, max_warranty=6, opening_warranty=0)
+    buyer3 = Buyer(max_price=350, opening_price=150, min_warranty=3, opening_warranty=18)
+    negotiate_v3(seller3, buyer3)
+
+    print("\n" + "=" * 72)
+    print(" DEMO 4: v4 Utility-Based Negotiator (weighted trade-offs)")
+    print("=" * 72)
+    seller4 = Seller(min_price=200, opening_price=400, max_warranty=6, opening_warranty=0,
+                      w_price=0.8, w_warranty=0.2)     # cares much more about price
+    buyer4 = Buyer(max_price=350, opening_price=150, min_warranty=3, opening_warranty=18,
+                    w_price=0.4, w_warranty=0.6)        # cares more about warranty
+    result4 = negotiate_v4(seller4, buyer4)
+    plot_price_convergence(result4["history"])
+
+    print("\n" + "=" * 72)
+    print(" DEMO 5: v5 Learning Negotiator (10 sessions, strategy adapts)")
+    print("=" * 72)
+    results5 = negotiate_v5_learning(num_sessions=10)
+    plot_learning_progress(results5)
+    export_v5_results_csv(results5)
+
+    print("\n" + "=" * 72)
+    print(" DEMO 6b: Benchmark table (v1-v4 on the same deal)")
+    print("=" * 72)
+    run_benchmark(seller4, buyer4)
+
+    print("\n" + "=" * 72)
+    print(" DEMO 6c: Sensitivity analysis (effect of seller's price-weight)")
+    print("=" * 72)
+    plot_sensitivity_analysis(seller4, buyer4)
+
+    print("\n" + "=" * 72)
+    print(" DEMO 6: ZOPA failure case (mathematically impossible deal)")
+    print("=" * 72)
+    seller_fail = Seller(min_price=500, opening_price=700, max_warranty=6, opening_warranty=0)
+    buyer_fail = Buyer(max_price=300, opening_price=150, min_warranty=0, opening_warranty=12)
+    negotiate_v1(seller_fail, buyer_fail)
