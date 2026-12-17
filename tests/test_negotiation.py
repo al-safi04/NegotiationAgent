@@ -6,20 +6,28 @@ import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from negotiation_agent import (  # noqa: E402
-    Buyer, OpponentModel, Seller, negotiate_v1, negotiate_v2, negotiate_v3, negotiate_v4,
-    negotiate_v5_learning, ucs_plan_concession, zopa_check,
+from negotiation_agent import (
+    Buyer,
+    OpponentModel,
+    Seller,
+    negotiate_v1,
+    negotiate_v2,
+    negotiate_v3,
+    negotiate_v4,
+    negotiate_v5_learning,
+    ucs_plan_concession,
+    zopa_check,
 )
 
 
 def make_seller(**kw):
-    args = dict(min_price=200, opening_price=400, max_warranty=6, opening_warranty=0)
+    args = {"min_price": 200, "opening_price": 400, "max_warranty": 6, "opening_warranty": 0}
     args.update(kw)
     return Seller(**args)
 
 
 def make_buyer(**kw):
-    args = dict(max_price=350, opening_price=150, min_warranty=3, opening_warranty=18)
+    args = {"max_price": 350, "opening_price": 150, "min_warranty": 3, "opening_warranty": 18}
     args.update(kw)
     return Buyer(**args)
 

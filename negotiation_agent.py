@@ -1,24 +1,22 @@
 """
 ================================================================================
- NEGOTIATION AGENT PROJECT
- AI Course - Intelligent Agents Project
+ NEGOTIATION AGENT
 ================================================================================
 
-WHAT THIS FILE CONTAINS:
+Originally built as a course project for an Artificial Intelligence course at Al al-Bayt University.
 
 Two AI agents (a SELLER and a BUYER) negotiate a deal with TWO issues:
 PRICE and WARRANTY (in months). Neither agent knows the other agent's
 true limits -- they only see each other's OFFERS, round by round,
 exactly like two people haggling in real life.
 
-The agent is built in 5 increasingly smart versions, matching the 5
-agent types from Chapter 2 (Simple Reflex -> Model-Based -> Goal-Based
--> Utility-Based -> Learning). Each version fixes a real weakness in
-the version before it. Every class/function has a comment block above
-it explaining WHY it exists and WHAT problem it solves -- read these
-before the oral defense, you should be able to explain every line.
+The agent is built in 5 increasingly smart versions, matching the five
+classic agent types (Simple Reflex -> Model-Based -> Goal-Based ->
+Utility-Based -> Learning). Each version fixes a real weakness in the
+version before it, and each section explains WHY it exists and WHAT
+problem it solves.
 
-PEAS description (for the report):
+PEAS description:
     Performance measure : reach a deal close to the agent's own limit,
                            in as few rounds as possible
     Environment          : the opponent's offers (a Multi-Agent
@@ -32,18 +30,17 @@ import heapq
 import random
 import statistics
 
-
 # ---- Pretty output (rich) --------------------------------------------------
 # `rich` turns the plain terminal into colored tables/panels. If it isn't
 # installed yet, the program still runs (falls back to plain prints) instead
 # of crashing -- but for the nice colored look, run: pip install rich
 try:
-    from rich.console import Console
-    from rich.table import Table
-    from rich.panel import Panel
-    from rich.text import Text
-    from rich.prompt import Prompt
     from rich import box as rich_box
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.prompt import Prompt
+    from rich.table import Table
+    from rich.text import Text
     RICH_AVAILABLE = True
     # force_terminal=True: PyCharm's Run console pipes program output rather
     # than exposing a real TTY, so rich's automatic color-detection would
@@ -134,7 +131,7 @@ rule applied to the CURRENT offer only:
     "if the opponent's offer is good enough -> accept.
      otherwise -> concede by a FIXED amount and try again."
 
-WEAKNESS (explain in the report): it accepts the FIRST offer that crosses
+WEAKNESS: it accepts the FIRST offer that crosses
 its bare limit, even when the opponent is still conceding quickly and a
 better deal is only a round or two away -- it has no idea what the
 opponent is doing. Fixed in v2.
@@ -203,7 +200,7 @@ it never PLANS a sequence of moves ahead of time. Fixed in v3.
 class OpponentModel:
     """
     Records the opponent's offer history (observe()) and answers one
-    question with is_stalling() -- IMPROVEMENT #6 (exploitation detection):
+    question with is_stalling() (exploitation detection):
     if the opponent's last few offers barely moved, they are stuck (at
     their limit or just stubborn), so waiting for a real concession is
     pointless. Used by v2 and v4 when deciding whether to accept.
@@ -281,7 +278,7 @@ def negotiate_v2(seller, buyer, base_step=15, max_rounds=15, verbose=True):
 # ============================================================================
 """
 Turns "what should my next offer be?" into a genuine SEARCH PROBLEM
-(the 6 formal components from Chapter 3):
+(the six components of a search problem):
 
     STATE            = (my_price, my_warranty)
     INITIAL STATE     = my current offer
@@ -293,10 +290,11 @@ Turns "what should my next offer be?" into a genuine SEARCH PROBLEM
     PATH COST         = size of the concession (bigger step = higher
                         cost, because it gives away more value)
 
-UCS (priority queue ordered by cumulative cost, exactly like Chapter 5)
-returns the CHEAPEST sequence of concessions that reaches the target --
-i.e. it gives up as little value as possible while still moving toward
-an achievable deal.
+Uniform Cost Search (a priority queue ordered by cumulative path cost)
+finds the CHEAPEST sequence of concession steps that reaches the
+round's target. The resulting offer is therefore always the round's
+target (within tolerance); UCS decides only HOW to get there, using as
+few and as small steps as possible.
 """
 
 def ucs_plan_concession(start_price, start_warranty, target_price, target_warranty,
@@ -427,16 +425,8 @@ def negotiate_v3(seller, buyer, max_rounds=15, verbose=True):
 
 
 # ============================================================================
-# SECTION 5 -- v4 : UTILITY-BASED NEGOTIATOR
+# SECTION 4b -- DISPLAY HELPERS
 # ============================================================================
-"""
-NEW COMPONENT: each agent now splits its time-pressure concession
-BETWEEN price and warranty according to its OWN importance weights
-(w_price / w_warranty), instead of conceding both issues at the same
-rate. An agent that cares much more about price (high w_price) will
-give up warranty months quickly to protect the price -- a genuine
-utility trade-off, not just "move both equally".
-"""
 
 ROUND_COL = 6
 PRICE_COL = 12
@@ -548,6 +538,18 @@ def print_deal_summary(result, seller, buyer, label="DEAL"):
     print(border)
 
 
+# ============================================================================
+# SECTION 5 -- v4 : UTILITY-BASED NEGOTIATOR
+# ============================================================================
+"""
+NEW COMPONENT: each agent now splits its time-pressure concession
+BETWEEN price and warranty according to its OWN importance weights
+(w_price / w_warranty), instead of conceding both issues at the same
+rate. An agent that cares much more about price (high w_price) will
+give up warranty months quickly to protect the price -- a genuine
+utility trade-off, not just "move both equally".
+"""
+
 def _v4_result(seller, buyer, success, rounds, price, warranty, history):
     """v4 result dict. Both utilities are measured on the final deal
     (None when there is no deal), whichever side accepted it."""
@@ -561,7 +563,7 @@ def _v4_result(seller, buyer, success, rounds, price, warranty, history):
 
 def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=True):
     """
-    IMPROVEMENT #1 (Strategic Patience): earlier versions accepted the
+    Strategic patience: earlier versions accepted the
     FIRST offer that crossed their bare minimum, even if it was barely
     acceptable (utility close to 0). Real negotiators don't do that --
     they hold out for a good deal AS LONG AS there is still time left.
@@ -570,12 +572,11 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
     EITHER (a) its utility is already >= patience_utility ("good enough"),
     OR (b) we are almost out of rounds (can't afford to gamble on a
     better offer coming later), OR (c) the opponent looks "stuck"
-    (IMPROVEMENT #6, exploitation detection) so waiting longer is
-    unlikely to help. Otherwise: reject, note the reason, and keep
+    (exploitation detection) so waiting longer is unlikely to help. Otherwise: reject, note the reason, and keep
     negotiating -- but remember this offer in case nothing better shows
     up before the deadline.
 
-    IMPROVEMENT #2 (Explainability): every accept/reject/hold decision
+    Explainability: every accept/reject/hold decision
     prints WHY, so the transcript itself documents the agent's reasoning.
     """
     if not zopa_check(seller, buyer):
@@ -682,8 +683,8 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
 
     # Safety net: after the deadline round forces both agents to their
     # hard limits, do one final direct check -- this is what guarantees
-    # that ANY existing ZOPA always converges to a deal (verified on 200
-    # random scenarios). Only fall back to "best offer seen" in the
+    # that ANY existing ZOPA always converges to a deal (checked on 500
+    # random scenarios in tests/test_negotiation.py). Only fall back to "best offer seen" in the
     # extremely unlikely case even this final check fails.
     if seller.acceptable(b_price, b_war):
         result = _v4_result(seller, buyer, True, max_rounds, b_price, b_war, history)
@@ -836,11 +837,9 @@ def plot_learning_progress(results, save_path="learning_progress.png"):
 
 def plot_sensitivity_analysis(seller_template, buyer_template, save_path="sensitivity_analysis.png"):
     """
-    IMPROVEMENT #3 (Sensitivity Analysis): re-runs the SAME deal several
-    times, changing only the seller's w_price weight (0.1 -> 0.9), and
-    plots how the final price and number of rounds change. This answers
-    the classic defense question "what if you changed the weight?" with
-    an actual chart instead of a guess.
+    Sensitivity analysis: re-runs the SAME deal several times, changing
+    only the seller's w_price weight (0.1 -> 0.9), and plots how the final
+    price and number of rounds change.
     """
     import matplotlib
     matplotlib.use("Agg")
@@ -887,9 +886,8 @@ def plot_sensitivity_analysis(seller_template, buyer_template, save_path="sensit
 # SECTION 7b -- BENCHMARK TABLE (compare v1-v4 on the SAME deal)
 # ============================================================================
 """
-IMPROVEMENT #5: runs v1, v2, v3 and v4 on the EXACT same seller/buyer
-limits and prints one comparison table -- the clearest possible visual
-proof that each version is actually an improvement over the last one.
+Runs v1, v2, v3 and v4 on the EXACT same seller/buyer limits and prints
+one comparison table, so the versions can be compared side by side.
 """
 
 def run_benchmark(seller_template, buyer_template, max_rounds=15):
@@ -962,7 +960,7 @@ def run_benchmark(seller_template, buyer_template, max_rounds=15):
 
 
 # ============================================================================
-# SECTION 7c -- CSV EXPORT (Improvement #8: save v5 session results)
+# SECTION 7c -- CSV EXPORT (v5 session results)
 # ============================================================================
 
 def export_v5_results_csv(results, save_path="learning_sessions.csv"):
@@ -1093,7 +1091,6 @@ def run_interactive():
 # ============================================================================
 
 if __name__ == "__main__":
-    random.seed(7)  # reproducible results for the demo / report
     if RICH_AVAILABLE:
         console.print(Panel(
             "[bold gold3]Intelligent Negotiation Agent[/bold gold3]\n"
@@ -1123,7 +1120,7 @@ if __name__ == "__main__":
     negotiate_v1(seller1, buyer1)
 
     print("\n" + "=" * 72)
-    print(" DEMO 2: v2 Model-Based Negotiator (adaptive concession speed)")
+    print(" DEMO 2: v2 Model-Based Negotiator (opponent model decides when to accept)")
     print("=" * 72)
     negotiate_v2(seller1, buyer1)
 
