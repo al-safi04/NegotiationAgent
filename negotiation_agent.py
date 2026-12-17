@@ -134,9 +134,10 @@ rule applied to the CURRENT offer only:
     "if the opponent's offer is good enough -> accept.
      otherwise -> concede by a FIXED amount and try again."
 
-WEAKNESS (explain in the report): it concedes the same fixed amount every
-round regardless of what the opponent is doing -- it cannot tell if the
-opponent is close to agreeing or very far away. Fixed in v2.
+WEAKNESS (explain in the report): it accepts the FIRST offer that crosses
+its bare limit, even when the opponent is still conceding quickly and a
+better deal is only a round or two away -- it has no idea what the
+opponent is doing. Fixed in v2.
 """
 
 def negotiate_v1(seller, buyer, price_step=15, max_rounds=15, verbose=True):
@@ -184,10 +185,16 @@ def negotiate_v1(seller, buyer, price_step=15, max_rounds=15, verbose=True):
 # ============================================================================
 """
 NEW COMPONENT: an internal MODEL of the opponent, built from their offer
-history. If the opponent's offers barely move between rounds, that
-signals they are close to their true limit -> I should slow down my own
-concession (protect my utility). If they move fast, I speed up too, to
-reach a deal sooner.
+history. Concession is the same fixed step as v1; what changes is WHEN
+an agent accepts (the "AC_next" acceptance rule). An acceptable offer is
+taken only if:
+    - it is at least as good as my OWN next planned offer (waiting
+      cannot do better than what I was about to propose anyway), OR
+    - my model of the opponent says they are stalling (their offers
+      have stopped moving, so waiting will not bring a better one), OR
+    - this is the last round.
+Otherwise the agent keeps negotiating while the opponent is still
+conceding, instead of grabbing the first barely-acceptable offer.
 
 WEAKNESS: it still only reacts round-by-round with a hand-tuned rule --
 it never PLANS a sequence of moves ahead of time. Fixed in v3.
@@ -195,43 +202,17 @@ it never PLANS a sequence of moves ahead of time. Fixed in v3.
 
 class OpponentModel:
     """
-    Watches the opponent's offer history and answers two questions:
-    1. estimate_trend() -- via simple LINEAR REGRESSION (least squares)
-       over all past offers, not just the last two -- smoother and less
-       noisy than a single round-to-round difference.
-    2. is_stalling()    -- IMPROVEMENT #6 (exploitation detection):
-       if the opponent's last few offers barely moved, they may be
-       "stubborn" rather than genuinely near their limit. Detecting
-       this lets the agent stop wasting rounds waiting for a real
-       concession that isn't coming.
+    Records the opponent's offer history (observe()) and answers one
+    question with is_stalling() -- IMPROVEMENT #6 (exploitation detection):
+    if the opponent's last few offers barely moved, they are stuck (at
+    their limit or just stubborn), so waiting for a real concession is
+    pointless. Used by v2 and v4 when deciding whether to accept.
     """
     def __init__(self):
         self.history = []
 
     def observe(self, offer):
         self.history.append(offer)
-
-    def concession_speed(self):
-        if len(self.history) < 2:
-            return None
-        return abs(self.history[-1] - self.history[-2])
-
-    def estimate_trend(self):
-        """Least-squares slope of offer vs round number -- how fast,
-        on average, the opponent has been moving across ALL rounds
-        seen so far (smoother than just the last delta)."""
-        n = len(self.history)
-        if n < 3:
-            return None
-        xs = list(range(n))
-        ys = self.history
-        mean_x = sum(xs) / n
-        mean_y = sum(ys) / n
-        denom = sum((x - mean_x) ** 2 for x in xs)
-        if denom == 0:
-            return None
-        slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / denom
-        return abs(slope)
 
     def is_stalling(self, window=3, threshold=2):
         """True if the opponent's last `window` offers moved less than
@@ -251,32 +232,33 @@ def negotiate_v2(seller, buyer, base_step=15, max_rounds=15, verbose=True):
 
     seller_offer = seller.opening_price
     buyer_offer = buyer.opening_price
-    seller_model = OpponentModel()   # seller's model OF the buyer
-    buyer_model = OpponentModel()    # buyer's model OF the seller
+    seller_view_of_buyer = OpponentModel()   # the seller watches the buyer's offers
+    buyer_view_of_seller = OpponentModel()   # the buyer watches the seller's offers
 
     for r in range(1, max_rounds + 1):
-        seller_model.observe(buyer_offer)
-        buyer_model.observe(seller_offer)
+        seller_view_of_buyer.observe(buyer_offer)
+        buyer_view_of_seller.observe(seller_offer)
+        last_round = r == max_rounds
 
-        if seller.acceptable(buyer_offer, seller.opening_warranty):
+        # Each side's own next planned offer (same fixed step as v1).
+        seller_next = max(seller_offer - base_step, seller.min_price)
+        buyer_next = min(buyer_offer + base_step, buyer.max_price)
+
+        # AC_next: accept an acceptable offer only if it is at least as good
+        # as my own next offer, the opponent is stalling, or time is up.
+        if seller.acceptable(buyer_offer, seller.opening_warranty) and (
+                buyer_offer >= seller_next or seller_view_of_buyer.is_stalling() or last_round):
             if verbose:
                 print(f"[v2] Round {r}: Seller ACCEPTS {buyer_offer:.0f}")
             return {"success": True, "rounds": r, "price": buyer_offer}
-        if buyer.acceptable(seller_offer, buyer.opening_warranty):
+        if buyer.acceptable(seller_offer, buyer.opening_warranty) and (
+                seller_offer <= buyer_next or buyer_view_of_seller.is_stalling() or last_round):
             if verbose:
                 print(f"[v2] Round {r}: Buyer ACCEPTS {seller_offer:.0f}")
             return {"success": True, "rounds": r, "price": seller_offer}
 
-        # Use the smoother regression-based trend instead of a single
-        # noisy round-to-round difference.
-        buyer_trend = seller_model.estimate_trend()
-        seller_step = base_step * 1.6 if (buyer_trend is not None and buyer_trend < 8) else base_step
-
-        seller_trend = buyer_model.estimate_trend()
-        buyer_step = base_step * 1.6 if (seller_trend is not None and seller_trend < 8) else base_step
-
-        seller_offer = max(seller_offer - seller_step, seller.min_price)
-        buyer_offer = min(buyer_offer + buyer_step, buyer.max_price)
+        seller_offer = seller_next
+        buyer_offer = buyer_next
         if verbose:
             print(f"[v2] Round {r}: Seller->{seller_offer:.0f}  Buyer->{buyer_offer:.0f}")
 
@@ -588,7 +570,8 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
     s_price, s_war = seller.opening_price, seller.opening_warranty
     b_price, b_war = buyer.opening_price, buyer.opening_warranty
     history = []
-    seller_model, buyer_model = OpponentModel(), OpponentModel()   # for stalling detection
+    seller_view_of_buyer = OpponentModel()   # the seller watches the buyer's offers
+    buyer_view_of_seller = OpponentModel()   # the buyer watches the seller's offers
     best_for_seller = None   # best acceptable buyer-offer seen so far: (price, war, utility, round)
     best_for_buyer = None    # best acceptable seller-offer seen so far
     if verbose:
@@ -596,8 +579,8 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
 
     for r in range(1, max_rounds + 1):
         history.append((r, s_price, b_price))
-        seller_model.observe(b_price)
-        buyer_model.observe(s_price)
+        seller_view_of_buyer.observe(b_price)
+        buyer_view_of_seller.observe(s_price)
         rounds_left = max_rounds - r
 
         note = ""
@@ -609,7 +592,7 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
                 best_for_seller = (b_price, b_war, u, r)
             good_enough = u >= patience_utility
             out_of_time = rounds_left <= 1
-            opponent_stuck = buyer_model.is_stalling()
+            opponent_stuck = buyer_view_of_seller.is_stalling()
             if good_enough or out_of_time or opponent_stuck:
                 why = ("utility good enough" if good_enough else
                        "out of rounds" if out_of_time else "buyer appears stuck (stalling)")
@@ -631,7 +614,7 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
                 best_for_buyer = (s_price, s_war, u, r)
             good_enough = u >= patience_utility
             out_of_time = rounds_left <= 1
-            opponent_stuck = seller_model.is_stalling()
+            opponent_stuck = seller_view_of_buyer.is_stalling()
             if good_enough or out_of_time or opponent_stuck:
                 why = ("utility good enough" if good_enough else
                        "out of rounds" if out_of_time else "seller appears stuck (stalling)")

@@ -7,7 +7,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from negotiation_agent import (  # noqa: E402
-    Buyer, Seller, negotiate_v1, negotiate_v2, negotiate_v3, negotiate_v4,
+    Buyer, OpponentModel, Seller, negotiate_v1, negotiate_v2, negotiate_v3, negotiate_v4,
     ucs_plan_concession, zopa_check,
 )
 
@@ -123,6 +123,30 @@ def test_price_only_versions_respect_price_limits(negotiate):
     result = negotiate(seller, buyer, verbose=False)
     assert result["success"]
     assert seller.min_price <= result["price"] <= buyer.max_price
+
+
+# ---- v2 opponent model ----------------------------------------------------
+
+def make_model(offers):
+    model = OpponentModel()
+    for offer in offers:
+        model.observe(offer)
+    return model
+
+
+def test_is_stalling_false_when_opponent_moves():
+    assert make_model([150, 165, 180, 195]).is_stalling() is False
+
+
+def test_is_stalling_true_when_opponent_is_stuck():
+    assert make_model([150, 165, 200, 200, 200, 200]).is_stalling() is True
+
+
+def test_v2_demo_deal_uses_opponent_model():
+    seller1 = Seller(min_price=200, opening_price=400, max_warranty=6, opening_warranty=0)
+    buyer1 = Buyer(max_price=350, opening_price=150, min_warranty=0, opening_warranty=12)
+    result = negotiate_v2(seller1, buyer1, verbose=False)
+    assert result == {"success": True, "rounds": 9, "price": 270}
 
 
 # ---- Regression: demo deal -------------------------------------------------
