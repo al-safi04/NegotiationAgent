@@ -58,7 +58,7 @@ v5 over 30 sessions (seed 7): profit per session (4 sessions ended without a dea
 
 ![Sensitivity analysis](docs/images/sensitivity_analysis.png)
 
-The v4 demo deal with the seller's price weight varied from 0.1 to 0.9: the final price is 350$ at 0.1-0.2, drops to 260$ at 0.3 and rises to 321$ at 0.9.
+The v4 demo deal with the seller's price weight varied from 0.1 to 0.9. From 0.3 to 0.9 the final price rises with the weight (260$ to 321$), as expected. At 0.1 and 0.2 the deal is only reached in the last round, where both agents are forced to their hard limits, so the seller gets the buyer's full limit (350$) and the buyer's utility is 0. This is a deadline effect, not a weight effect.
 
 ## How it works
 
@@ -118,6 +118,7 @@ The [original course report](docs/Negotiation_Agent_Report.pdf) describes the pr
 - v1 and v2 negotiate price only.
 - The stalling check rarely matters in v4 because time pressure keeps offers moving: it did not cause an acceptance in any of the 500 random scenarios in the tests.
 - The buyer often ends with low utility: in those 500 scenarios its utility was below 0.2 in 251 of them.
+- In the last round both agents jump straight to their hard limits. This guarantees a deal when a ZOPA exists, but it reveals each agent's limit and can hand the whole surplus to one side, as in the sensitivity chart at low weights.
 - v5 is a simple adaptive rule, not machine learning.
 - All numbers come from a simulation with made-up values.
 
