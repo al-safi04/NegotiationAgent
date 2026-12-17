@@ -494,12 +494,22 @@ def _box_line(text=""):
     print("| " + text.ljust(BOX_WIDTH - 4) + " |")
 
 
+def _deal_utilities(result, seller, buyer):
+    """(seller utility, buyer utility) of a successful deal. Uses the values
+    a v4 result already reports; computes them for results without them."""
+    if result.get("seller_utility") is not None:
+        return result["seller_utility"], result["buyer_utility"]
+    price = result["price"]
+    s_war = result.get("warranty", seller.opening_warranty)
+    b_war = result.get("warranty", buyer.opening_warranty)
+    return seller.utility(price, s_war), buyer.utility(price, b_war)
+
+
 def print_deal_summary(result, seller, buyer, label="DEAL"):
     if RICH_AVAILABLE:
         body = Text()
         if result["success"]:
-            s_u = seller.utility(result["price"], result.get("warranty", seller.opening_warranty))
-            b_u = buyer.utility(result["price"], result.get("warranty", buyer.opening_warranty))
+            s_u, b_u = _deal_utilities(result, seller, buyer)
             body.append("Final price     ", style="bold"); body.append(f"{result['price']:,.0f} $\n", style="bold green")
             if result.get("warranty") is not None:
                 body.append("Final warranty  ", style="bold"); body.append(f"{result['warranty']:.0f} months\n", style="bold green")
@@ -529,14 +539,24 @@ def print_deal_summary(result, seller, buyer, label="DEAL"):
         if result.get("warranty") is not None:
             _box_line(f"Final warranty   : {result['warranty']:.0f} months")
         _box_line(f"Rounds taken     : {result['rounds']}")
-        s_u = seller.utility(result["price"], result.get("warranty", seller.opening_warranty))
-        b_u = buyer.utility(result["price"], result.get("warranty", buyer.opening_warranty))
+        s_u, b_u = _deal_utilities(result, seller, buyer)
         _box_line(f"Seller utility   : {s_u:.2f}  (0=worst, 1=best)")
         _box_line(f"Buyer utility    : {b_u:.2f}  (0=worst, 1=best)")
     else:
         _box_line("NO AGREEMENT REACHED")
         _box_line(f"Rounds used      : {result['rounds']}")
     print(border)
+
+
+def _v4_result(seller, buyer, success, rounds, price, warranty, history):
+    """v4 result dict. Both utilities are measured on the final deal
+    (None when there is no deal), whichever side accepted it."""
+    if success:
+        seller_u, buyer_u = seller.utility(price, warranty), buyer.utility(price, warranty)
+    else:
+        seller_u = buyer_u = None
+    return {"success": success, "rounds": rounds, "price": price, "warranty": warranty,
+            "seller_utility": seller_u, "buyer_utility": buyer_u, "history": history}
 
 
 def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=True):
@@ -561,8 +581,7 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
     if not zopa_check(seller, buyer):
         if verbose:
             print("[v4] No possible agreement (ZOPA is empty). Stopping immediately.")
-        result = {"success": False, "rounds": 0, "price": None, "warranty": None,
-                  "utility": None, "history": []}
+        result = _v4_result(seller, buyer, False, 0, None, None, [])
         if verbose:
             print_deal_summary(result, seller, buyer, label="v4 Utility-Based Result")
         return result
@@ -592,15 +611,14 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
                 best_for_seller = (b_price, b_war, u, r)
             good_enough = u >= patience_utility
             out_of_time = rounds_left <= 1
-            opponent_stuck = buyer_view_of_seller.is_stalling()
+            opponent_stuck = seller_view_of_buyer.is_stalling()
             if good_enough or out_of_time or opponent_stuck:
                 why = ("utility good enough" if good_enough else
                        "out of rounds" if out_of_time else "buyer appears stuck (stalling)")
                 if verbose:
                     print_round_row(r, s_price, s_war, b_price, b_war,
                                      note=f"Seller ACCEPTS (utility={u:.2f}, {why})")
-                result = {"success": True, "rounds": r, "price": b_price, "warranty": b_war,
-                          "utility": u, "history": history}
+                result = _v4_result(seller, buyer, True, r, b_price, b_war, history)
                 if verbose:
                     print_deal_summary(result, seller, buyer, label="v4 Utility-Based Result")
                 return result
@@ -614,15 +632,14 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
                 best_for_buyer = (s_price, s_war, u, r)
             good_enough = u >= patience_utility
             out_of_time = rounds_left <= 1
-            opponent_stuck = seller_view_of_buyer.is_stalling()
+            opponent_stuck = buyer_view_of_seller.is_stalling()
             if good_enough or out_of_time or opponent_stuck:
                 why = ("utility good enough" if good_enough else
                        "out of rounds" if out_of_time else "seller appears stuck (stalling)")
                 if verbose:
                     print_round_row(r, s_price, s_war, b_price, b_war,
                                      note=f"Buyer ACCEPTS (utility={u:.2f}, {why})")
-                result = {"success": True, "rounds": r, "price": s_price, "warranty": s_war,
-                          "utility": u, "history": history}
+                result = _v4_result(seller, buyer, True, r, s_price, s_war, history)
                 if verbose:
                     print_deal_summary(result, seller, buyer, label="v4 Utility-Based Result")
                 return result
@@ -669,24 +686,17 @@ def negotiate_v4(seller, buyer, max_rounds=15, patience_utility=0.55, verbose=Tr
     # random scenarios). Only fall back to "best offer seen" in the
     # extremely unlikely case even this final check fails.
     if seller.acceptable(b_price, b_war):
-        u = seller.utility(b_price, b_war)
-        result = {"success": True, "rounds": max_rounds, "price": b_price, "warranty": b_war,
-                  "utility": u, "history": history}
+        result = _v4_result(seller, buyer, True, max_rounds, b_price, b_war, history)
     elif buyer.acceptable(s_price, s_war):
-        u = buyer.utility(s_price, s_war)
-        result = {"success": True, "rounds": max_rounds, "price": s_price, "warranty": s_war,
-                  "utility": u, "history": history}
+        result = _v4_result(seller, buyer, True, max_rounds, s_price, s_war, history)
     elif best_for_seller:
-        p, w, u, rr = best_for_seller
-        result = {"success": True, "rounds": max_rounds, "price": p, "warranty": w,
-                  "utility": u, "history": history}
+        p, w, _, _ = best_for_seller
+        result = _v4_result(seller, buyer, True, max_rounds, p, w, history)
     elif best_for_buyer:
-        p, w, u, rr = best_for_buyer
-        result = {"success": True, "rounds": max_rounds, "price": p, "warranty": w,
-                  "utility": u, "history": history}
+        p, w, _, _ = best_for_buyer
+        result = _v4_result(seller, buyer, True, max_rounds, p, w, history)
     else:
-        result = {"success": False, "rounds": max_rounds, "price": None, "warranty": None,
-                  "utility": None, "history": history}
+        result = _v4_result(seller, buyer, False, max_rounds, None, None, history)
 
     if verbose:
         print_deal_summary(result, seller, buyer, label="v4 Utility-Based Result")
@@ -729,7 +739,7 @@ def negotiate_v5_learning(num_sessions=10, verbose=True):
         result = negotiate_v4(seller, buyer, max_rounds=15, verbose=False)
         results.append(result)
 
-        util = result.get("utility")
+        util = result.get("seller_utility")
         util_txt = f"{util:.2f}" if util is not None else "N/A"
         if verbose:
             status = "SUCCESS" if result["success"] else "FAILED "
@@ -738,7 +748,7 @@ def negotiate_v5_learning(num_sessions=10, verbose=True):
 
         recent = results[-3:]
         fail_rate = sum(1 for r in recent if not r["success"]) / len(recent)
-        utilities = [r["utility"] for r in recent if r.get("utility") is not None]
+        utilities = [r["seller_utility"] for r in recent if r.get("seller_utility") is not None]
         avg_utility = statistics.mean(utilities) if utilities else 0.5
 
         if fail_rate > 0.3:
@@ -784,7 +794,7 @@ def plot_learning_progress(results, save_path="learning_progress.png"):
     import matplotlib.pyplot as plt
 
     sessions = list(range(1, len(results) + 1))
-    utilities = [r["utility"] if r["utility"] is not None else 0 for r in results]
+    utilities = [r["seller_utility"] if r["seller_utility"] is not None else 0 for r in results]
     success = [1 if r["success"] else 0 for r in results]
 
     fig, ax1 = plt.subplots(figsize=(7, 4.5))
@@ -877,17 +887,18 @@ def run_benchmark(seller_template, buyer_template, max_rounds=15):
     rows = []
 
     r1 = negotiate_v1(fresh_seller(), fresh_buyer(), max_rounds=max_rounds, verbose=False)
-    rows.append(("v1 Simple Reflex", r1["success"], r1["rounds"], r1.get("price"), None, None))
+    rows.append(("v1 Simple Reflex", r1["success"], r1["rounds"], r1.get("price"), None, None, None))
 
     r2 = negotiate_v2(fresh_seller(), fresh_buyer(), max_rounds=max_rounds, verbose=False)
-    rows.append(("v2 Model-Based", r2["success"], r2["rounds"], r2.get("price"), None, None))
+    rows.append(("v2 Model-Based", r2["success"], r2["rounds"], r2.get("price"), None, None, None))
 
     r3 = negotiate_v3(fresh_seller(), fresh_buyer(), max_rounds=max_rounds, verbose=False)
-    rows.append(("v3 Goal-Based (UCS)", r3["success"], r3["rounds"], r3.get("price"), r3.get("warranty"), None))
+    rows.append(("v3 Goal-Based (UCS)", r3["success"], r3["rounds"], r3.get("price"), r3.get("warranty"), None, None))
 
     s4, b4 = fresh_seller(), fresh_buyer()
     r4 = negotiate_v4(s4, b4, max_rounds=max_rounds, verbose=False)
-    rows.append(("v4 Utility-Based", r4["success"], r4["rounds"], r4.get("price"), r4.get("warranty"), r4.get("utility")))
+    rows.append(("v4 Utility-Based", r4["success"], r4["rounds"], r4.get("price"), r4.get("warranty"),
+                 r4.get("seller_utility"), r4.get("buyer_utility")))
 
     if RICH_AVAILABLE:
         table = Table(title="BENCHMARK — same deal, all 4 negotiator versions compared",
@@ -898,13 +909,15 @@ def run_benchmark(seller_template, buyer_template, max_rounds=15):
         table.add_column("Rounds", justify="center")
         table.add_column("Price", justify="right")
         table.add_column("Warranty", justify="right")
-        table.add_column("Utility", justify="right")
-        for name, success, rounds, price, warranty, utility in rows:
+        table.add_column("Seller U", justify="right")
+        table.add_column("Buyer U", justify="right")
+        for name, success, rounds, price, warranty, s_util, b_util in rows:
             result_txt = "[bold green]SUCCESS[/bold green]" if success else "[bold red]FAILED[/bold red]"
             price_txt = f"{price:,.0f}$" if price is not None else "-"
             war_txt = f"{warranty:.0f} mo" if warranty is not None else "-"
-            util_txt = f"{utility:.2f}" if utility is not None else "-"
-            table.add_row(name, result_txt, str(rounds), price_txt, war_txt, util_txt)
+            s_util_txt = f"{s_util:.2f}" if s_util is not None else "-"
+            b_util_txt = f"{b_util:.2f}" if b_util is not None else "-"
+            table.add_row(name, result_txt, str(rounds), price_txt, war_txt, s_util_txt, b_util_txt)
         console.print()
         console.print(table)
         return rows
@@ -913,15 +926,18 @@ def run_benchmark(seller_template, buyer_template, max_rounds=15):
     print("=" * 78)
     print(" BENCHMARK: same deal, all 4 negotiator versions compared")
     print("=" * 78)
-    header = f"{'Version':<22}{'Result':<10}{'Rounds':<9}{'Price':<10}{'Warranty':<11}{'Utility':<8}"
+    header = (f"{'Version':<22}{'Result':<10}{'Rounds':<9}{'Price':<10}{'Warranty':<11}"
+              f"{'Seller U':<10}{'Buyer U':<8}")
     print(header)
     print("-" * len(header))
-    for name, success, rounds, price, warranty, utility in rows:
+    for name, success, rounds, price, warranty, s_util, b_util in rows:
         result_txt = "SUCCESS" if success else "FAILED"
         price_txt = f"{price:,.0f}$" if price is not None else "-"
         war_txt = f"{warranty:.0f} mo" if warranty is not None else "-"
-        util_txt = f"{utility:.2f}" if utility is not None else "-"
-        print(f"{name:<22}{result_txt:<10}{rounds:<9}{price_txt:<10}{war_txt:<11}{util_txt:<8}")
+        s_util_txt = f"{s_util:.2f}" if s_util is not None else "-"
+        b_util_txt = f"{b_util:.2f}" if b_util is not None else "-"
+        print(f"{name:<22}{result_txt:<10}{rounds:<9}{price_txt:<10}{war_txt:<11}"
+              f"{s_util_txt:<10}{b_util_txt:<8}")
     print("=" * 78)
     return rows
 
@@ -934,10 +950,10 @@ def export_v5_results_csv(results, save_path="learning_sessions.csv"):
     import csv
     with open(save_path, "w", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["session", "success", "rounds", "price", "warranty", "utility"])
+        writer.writerow(["session", "success", "rounds", "price", "warranty", "seller_utility"])
         for i, r in enumerate(results, start=1):
             writer.writerow([i, r["success"], r["rounds"], r.get("price"),
-                              r.get("warranty"), r.get("utility")])
+                              r.get("warranty"), r.get("seller_utility")])
     print(f"Saved: {save_path}")
 
 

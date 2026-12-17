@@ -161,3 +161,12 @@ def test_v4_demo_deal_unchanged():
     assert result["rounds"] == 14
     assert result["price"] == 312
     assert result["warranty"] == 4
+    # The buyer accepts in round 14; both utilities are reported on that deal.
+    assert round(result["seller_utility"], 2) == 0.51
+    assert round(result["buyer_utility"], 2) == 0.12
+
+
+def test_v4_no_deal_has_no_utilities():
+    result = negotiate_v4(make_seller(min_price=400, opening_price=500), make_buyer(), verbose=False)
+    assert result["seller_utility"] is None
+    assert result["buyer_utility"] is None
