@@ -78,7 +78,7 @@ pip install -r requirements.txt
 python negotiation_agent.py
 ```
 
-Press Enter to run the automatic demo of all versions, or type `i` for interactive mode and enter your own limits. The demo saves the charts and a CSV of the v5 sessions in the current folder.
+Press Enter to run the automatic demo of all versions, or type `i` for interactive mode and enter your own limits. Inputs are validated: out-of-range values (for example a weight outside 0.0-1.0, a negative price, or an opening offer on the wrong side of a limit) are asked again. The demo saves the charts and a CSV of the v5 sessions in the current folder.
 
 ### Running the tests
 
