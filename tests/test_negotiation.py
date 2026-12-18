@@ -16,6 +16,7 @@ from negotiation_agent import (
     negotiate_v4,
     negotiate_v5_learning,
     ucs_plan_concession,
+    validate_inputs,
     zopa_check,
 )
 
@@ -197,3 +198,30 @@ def test_v5_reservation_stays_in_range():
 
 def test_v5_learning_beats_no_learning():
     assert average_profit(learn=True) > average_profit(learn=False)
+
+
+# ---- Interactive input validation ----------------------------------------
+
+def test_validate_inputs_accepts_valid_input():
+    assert validate_inputs(make_seller(), make_buyer()) == []
+
+
+def test_validate_inputs_rejects_weight_above_one():
+    errors = validate_inputs(seller=make_seller(w_price=1.5, w_warranty=-0.5))
+    assert any("weight on price" in e for e in errors)
+    assert any("weight on warranty" in e for e in errors)
+
+
+def test_validate_inputs_rejects_negative_price():
+    errors = validate_inputs(buyer=make_buyer(max_price=-10, opening_price=-20))
+    assert any("max price must be 0 or more" in e for e in errors)
+
+
+def test_validate_inputs_rejects_seller_opening_below_min():
+    errors = validate_inputs(seller=make_seller(min_price=300, opening_price=250))
+    assert errors == ["Seller: opening price must be at least the lowest acceptable price."]
+
+
+def test_validate_inputs_rejects_buyer_opening_above_max():
+    errors = validate_inputs(buyer=make_buyer(max_price=300, opening_price=320))
+    assert errors == ["Buyer: opening price must not exceed the highest price the buyer will pay."]

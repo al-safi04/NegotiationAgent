@@ -987,25 +987,66 @@ instead of using the hard-coded demo values. Press Enter on any question
 to keep the suggested default (shown in brackets).
 """
 
-def ask_number(prompt, default, is_float=False):
+def validate_inputs(seller=None, buyer=None):
+    """Return a list of error messages for the given seller and/or buyer
+    (empty when everything is valid). Pure: no input or output."""
+    errors = []
+    for name, agent in (("Seller", seller), ("Buyer", buyer)):
+        if agent is None:
+            continue
+        for label, w in (("price", agent.w_price), ("warranty", agent.w_warranty)):
+            if not 0.0 <= w <= 1.0:
+                errors.append(f"{name}: importance weight on {label} must be between 0.0 and 1.0 (got {w:g}).")
+        for label, value in vars(agent).items():
+            if not label.startswith("w_") and value < 0:
+                errors.append(f"{name}: {label.replace('_', ' ')} must be 0 or more (got {value:g}).")
+    if seller is not None:
+        if seller.opening_price < seller.min_price:
+            errors.append("Seller: opening price must be at least the lowest acceptable price.")
+        if seller.opening_warranty > seller.max_warranty:
+            errors.append("Seller: opening warranty must not exceed the most warranty offered.")
+    if buyer is not None:
+        if buyer.opening_price > buyer.max_price:
+            errors.append("Buyer: opening price must not exceed the highest price the buyer will pay.")
+        if buyer.opening_warranty < buyer.min_warranty:
+            errors.append("Buyer: opening warranty ask must be at least the least warranty needed.")
+    return errors
+
+
+def show_input_error(message):
     if RICH_AVAILABLE:
-        raw = Prompt.ask(f"[bold steel_blue1]?[/bold steel_blue1] {prompt}",
-                          default=str(default))
+        console.print(f"  [bold red]{message}[/bold red]")
     else:
-        raw = input(f"{prompt} [{default}]: ").strip()
-    if raw == "":
-        return default
-    try:
-        value = float(raw) if is_float else int(raw)
+        print(f"  ({message})")
+
+
+def ask_number(prompt, default, is_float=False, min_value=None, max_value=None):
+    """Ask for a number. Enter keeps the default and a non-number falls back
+    to the default; a number outside [min_value, max_value] is asked again."""
+    while True:
+        if RICH_AVAILABLE:
+            raw = Prompt.ask(f"[bold steel_blue1]?[/bold steel_blue1] {prompt}",
+                              default=str(default))
+        else:
+            raw = input(f"{prompt} [{default}]: ").strip()
+        if raw == "":
+            return default
+        try:
+            value = float(raw) if is_float else int(raw)
+        except ValueError:
+            if RICH_AVAILABLE:
+                console.print(f"  [bold red]Not a valid number, using default {default}[/bold red]")
+            else:
+                print("  (not a valid number, using default)")
+            return default
+        if (min_value is not None and value < min_value) or (max_value is not None and value > max_value):
+            low = "" if min_value is None else f"at least {min_value}"
+            high = "" if max_value is None else f"at most {max_value}"
+            show_input_error(f"Out of range: must be {' and '.join(x for x in (low, high) if x)}. Try again.")
+            continue
         if RICH_AVAILABLE:
             console.print(f"  [dim]-> using[/dim] [bold green]{value}[/bold green]")
         return value
-    except ValueError:
-        if RICH_AVAILABLE:
-            console.print(f"  [bold red]Not a valid number, using default {default}[/bold red]")
-        else:
-            print("  (not a valid number, using default)")
-        return default
 
 
 def get_seller_from_input():
@@ -1015,14 +1056,23 @@ def get_seller_from_input():
                              box=rich_box.ROUNDED, width=58))
     else:
         print("\n--- SELLER limits ---")
-    min_price = ask_number("Lowest price the seller will accept", 200)
-    opening_price = ask_number("Seller's opening (starting) price", 400)
-    max_warranty = ask_number("Most warranty months the seller will offer", 6)
-    opening_warranty = ask_number("Seller's opening (starting) warranty offer", 0)
-    w_price = ask_number("Seller's importance weight on PRICE (0.0-1.0)", 0.6, is_float=True)
-    return Seller(min_price=min_price, opening_price=opening_price,
-                  max_warranty=max_warranty, opening_warranty=opening_warranty,
-                  w_price=w_price, w_warranty=1 - w_price)
+    min_price, opening_price, max_warranty, opening_warranty, w_price = 200, 400, 6, 0, 0.6
+    while True:
+        min_price = ask_number("Lowest price the seller will accept", min_price, min_value=0)
+        opening_price = ask_number("Seller's opening (starting) price", opening_price, min_value=0)
+        max_warranty = ask_number("Most warranty months the seller will offer", max_warranty, min_value=0)
+        opening_warranty = ask_number("Seller's opening (starting) warranty offer", opening_warranty, min_value=0)
+        w_price = ask_number("Seller's importance weight on PRICE (0.0-1.0)", w_price, is_float=True,
+                             min_value=0.0, max_value=1.0)
+        seller = Seller(min_price=min_price, opening_price=opening_price,
+                        max_warranty=max_warranty, opening_warranty=opening_warranty,
+                        w_price=w_price, w_warranty=1 - w_price)
+        errors = validate_inputs(seller=seller)
+        if not errors:
+            return seller
+        for message in errors:
+            show_input_error(message)
+        show_input_error("Please enter the seller's numbers again (Enter keeps your last answer).")
 
 
 def get_buyer_from_input():
@@ -1032,14 +1082,23 @@ def get_buyer_from_input():
                              box=rich_box.ROUNDED, width=58))
     else:
         print("\n--- BUYER limits ---")
-    max_price = ask_number("Highest price the buyer will pay", 350)
-    opening_price = ask_number("Buyer's opening (starting) price", 150)
-    min_warranty = ask_number("Least warranty months the buyer needs", 3)
-    opening_warranty = ask_number("Buyer's opening (starting) warranty ask", 18)
-    w_price = ask_number("Buyer's importance weight on PRICE (0.0-1.0)", 0.5, is_float=True)
-    return Buyer(max_price=max_price, opening_price=opening_price,
-                 min_warranty=min_warranty, opening_warranty=opening_warranty,
-                 w_price=w_price, w_warranty=1 - w_price)
+    max_price, opening_price, min_warranty, opening_warranty, w_price = 350, 150, 3, 18, 0.5
+    while True:
+        max_price = ask_number("Highest price the buyer will pay", max_price, min_value=0)
+        opening_price = ask_number("Buyer's opening (starting) price", opening_price, min_value=0)
+        min_warranty = ask_number("Least warranty months the buyer needs", min_warranty, min_value=0)
+        opening_warranty = ask_number("Buyer's opening (starting) warranty ask", opening_warranty, min_value=0)
+        w_price = ask_number("Buyer's importance weight on PRICE (0.0-1.0)", w_price, is_float=True,
+                             min_value=0.0, max_value=1.0)
+        buyer = Buyer(max_price=max_price, opening_price=opening_price,
+                      min_warranty=min_warranty, opening_warranty=opening_warranty,
+                      w_price=w_price, w_warranty=1 - w_price)
+        errors = validate_inputs(buyer=buyer)
+        if not errors:
+            return buyer
+        for message in errors:
+            show_input_error(message)
+        show_input_error("Please enter the buyer's numbers again (Enter keeps your last answer).")
 
 
 def run_interactive():
